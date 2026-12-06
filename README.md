@@ -239,3 +239,8 @@ private リポジトリの名前、ロックファイルのパス、フォルダ
 [privacy]
 exclude_packages = ["@my-org/*", "my-company-*"]
 ```
+
+
+# 関連ブログ
+
+- [依存ライブラリの脆弱性情報を、GitHub Advisory Databaseに未掲載のGHSAも含めて、RSSリーダー風に読めるツールをGoで作ってみた - メモ的な思考的な](https://thinkami.hatenablog.com/entry/2026/12/06/230325)
