@@ -1,0 +1,13 @@
+[tools]
+go = "1.27"
+
+[env]
+GOTOOLCHAIN = "local"
+
+[tasks.build]
+description = "bin/ghsa-watch をビルドする"
+run = "go build -o bin/ghsa-watch ./cmd/ghsa-watch"
+
+[tasks.test]
+description = "テストを実行する"
+run = "go test ./..."

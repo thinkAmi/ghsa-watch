@@ -1,0 +1,15 @@
+{{define "syncbox" -}}
+<div id="syncbox" class="syncbox" hx-get="{{.PollURL}}" hx-trigger="every {{.PollEvery}}" hx-swap="outerHTML">
+  <button type="button" class="btn primary" hx-post="{{.StartURL}}" hx-target="#syncbox" hx-swap="outerHTML"{{if or .Running .External}} disabled{{end}}>
+    {{if or .Running .External}}同期中…{{else}}同期{{end}}
+  </button>
+  {{if .Running}}<p class="sync-state" role="status">同期中（{{.Elapsed}}）{{with .Progress}}<br><span class="progress">{{.}}</span>{{end}}</p>
+  {{else if .External}}<p class="sync-state" role="status">CLI で sync を実行中です。終わったら表示を更新します</p>
+  {{else}}
+    {{with .Error}}<p class="sync-error" role="alert">{{.}}</p>{{end}}
+    {{with .Message}}<p class="sync-state">{{.}}</p>{{end}}
+  {{end}}
+  <p class="api">GitHub API: {{.API}}{{with .APIWarn}} <span class="warn">{{.}}</span>{{end}}</p>
+  <p class="last">最終 sync: {{if .LastRun}}{{.LastRun}}{{with .LastNote}}（{{.}}）{{end}}{{else}}まだ実行していません{{end}}</p>
+</div>
+{{- end}}

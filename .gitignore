@@ -1,0 +1,20 @@
+# build output
+/bin/
+
+# SQLite DB (WAL/SHM included)
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+*.db
+
+# sync lock file
+*.sqlite.lock
+
+# OS / editor
+.DS_Store
+.idea/
+.vscode/
+
+# GHSA_WATCH_HOME をリポジトリ内に向けた場合の安全策
+/config.toml
+/cache/

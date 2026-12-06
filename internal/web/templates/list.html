@@ -1,0 +1,51 @@
+{{define "list" -}}
+<section id="list" class="pane list" hx-get="{{.RefreshURL}}" hx-trigger="ghsa-refresh from:body" hx-swap="outerHTML"{{if .OOB}} hx-swap-oob="true"{{end}}>
+  <header class="list-head">
+    <h1>{{.Title}}</h1>
+    <div class="tools">
+      <div class="segmented" role="group" aria-label="表示する範囲">
+        <a class="seg{{if not .All}} active{{end}}" href="{{.OpenURL}}" hx-get="{{.OpenURL}}" hx-target="#app" hx-select="#app" hx-swap="outerHTML" hx-push-url="true"{{if not .All}} aria-current="true"{{end}}>未対応のみ</a>
+        <a class="seg{{if .All}} active{{end}}" href="{{.AllURL}}" hx-get="{{.AllURL}}" hx-target="#app" hx-select="#app" hx-swap="outerHTML" hx-push-url="true"{{if .All}} aria-current="true"{{end}}>すべて</a>
+      </div>
+      <a class="chip{{if .RepoOnly}} active{{end}}" role="button" aria-pressed="{{if .RepoOnly}}true{{else}}false{{end}}" href="{{.RepoOnlyURL}}" hx-get="{{.RepoOnlyURL}}" hx-target="#app" hx-select="#app" hx-swap="outerHTML" hx-push-url="true"
+        title="リポジトリ advisory として公開済みだが、グローバル DB に未掲載のものだけを表示">DB 未掲載のみ</a>
+      <button type="button" class="btn" hx-post="{{.ReadAllURL}}" hx-target="#list" hx-swap="outerHTML"
+        hx-confirm="「{{.Title}}」の{{if not .All}}未対応の{{end}}{{if .RepoOnly}} DB 未掲載の{{end}}未読をすべて既読にします。よろしいですか？"{{if not .UnreadCount}} disabled{{end}}>すべて既読</button>
+    </div>
+    <p class="list-count">{{len .Rows}} 件</p>
+  </header>
+  <div class="rows" role="list">
+    {{range .Rows}}{{template "row" .}}{{else}}
+    <p class="empty">{{if .NotFound}}このリポジトリは設定にありません。{{else}}{{if not .All}}未対応の{{end}}{{if .RepoOnly}} DB 未掲載の{{end}}エントリはありません。{{end}}</p>
+    {{end}}
+  </div>
+</section>
+{{- end}}
+
+{{define "row" -}}
+<a id="row-{{.ID}}" role="listitem" class="row {{rowClass .EntrySummary}}{{if .Selected}} selected{{end}}" href="{{.PageURL}}"
+  hx-get="{{.DetailURL}}" hx-target="#detail" hx-swap="innerHTML" hx-push-url="{{.PageURL}}"{{if .OOB}} hx-swap-oob="true"{{end}}>
+  <span class="dot" aria-hidden="true"></span>
+  <span class="row-body">
+    <span class="row-title">
+      {{if .Unread}}<span class="sr-only">未読: </span>{{end}}
+      <span class="pkg">{{.PackageName}}{{with .Versions}} {{commaSpace .}}{{end}}</span>
+      <span class="summary">{{.Summary}}</span>
+    </span>
+    <span class="row-meta">
+      {{if .ShowRepo}}<span class="repo">{{.RepoName}}</span>{{end}}
+      <span class="vuln">{{.VulnID}}</span>
+      {{with .PublishedAt}}<span class="date">{{localDate .}}</span>{{end}}
+    </span>
+  </span>
+  <span class="badges">{{template "badges" .EntrySummary}}</span>
+</a>
+{{- end}}
+
+{{define "badges" -}}
+{{if eq .Kind "repo_only"}}<span class="badge b-repo-only" title="リポジトリ advisory として公開済みだが、グローバル DB に未掲載">DB 未掲載</span>{{end}}
+{{if eq .Status "resolved"}}<span class="badge b-resolved">解消{{with .Versions}} {{commaSpace .}}{{end}}</span>
+{{else if .Severity}}<span class="badge {{severityClass .Severity}}">{{.Severity}}</span>{{end}}
+{{with .TriageStatus}}<span class="badge tri tri-{{.}}">{{triageLabel .}}</span>{{end}}
+{{if .Withdrawn}}<span class="badge b-withdrawn">取り下げ</span>{{end}}
+{{- end}}

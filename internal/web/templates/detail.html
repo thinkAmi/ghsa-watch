@@ -1,0 +1,60 @@
+{{define "detail" -}}
+<article class="entry" data-entry="{{.ID}}">
+  <header class="entry-head">
+    <p class="entry-repo">{{.FolderName}} / {{.RepoName}}</p>
+    <h2><a href="{{.AdvisoryURL}}" target="_blank" rel="noopener noreferrer">{{.VulnID}}</a></h2>
+    {{with .Summary}}<p class="entry-summary">{{.}}</p>{{end}}
+    <p class="badges">{{template "badges" .EntrySummary}}</p>
+  </header>
+
+  <div class="actions">
+    {{if .Unread}}<span class="muted-text">未読</span>{{else}}
+    <button type="button" class="btn small" hx-post="{{.UnreadURL}}" hx-target="#detail" hx-swap="innerHTML">未読に戻す</button>{{end}}
+  </div>
+
+  <dl class="facts">
+    <dt>パッケージ</dt><dd>{{.Ecosystem}} {{.PackageName}}</dd>
+    {{with .Versions}}<dt>{{if eq $.Status "resolved"}}現在のバージョン{{else}}該当するバージョン{{end}}</dt><dd>{{commaSpace .}}</dd>{{end}}
+    {{with .VulnerableRange}}<dt>影響範囲</dt><dd><code>{{.}}</code></dd>{{end}}
+    <dt>修正済み</dt><dd>{{with .Patched}}{{commaSpace .}}{{else}}なし（修正版が未公開）{{end}}</dd>
+    {{with .Severity}}<dt>深刻度</dt><dd>{{.}}</dd>{{end}}
+    {{with .Aliases}}<dt>別名</dt><dd>{{commaSpace .}}</dd>{{end}}
+    <dt>種類</dt><dd>{{if eq .Kind "repo_only"}}グローバル DB 未掲載（リポジトリ advisory {{.RepoFullName}}）{{else}}グローバル DB 掲載済み{{end}}</dd>
+    {{with .PublishedAt}}<dt>公開</dt><dd>{{localTime .}}</dd>{{end}}
+    {{with .ModifiedAt}}<dt>更新</dt><dd>{{localTime .}}</dd>{{end}}
+    <dt>初めて検出</dt><dd>{{localTime .FirstSeenAt}}</dd>
+    {{with .ResolvedAt}}<dt>解消</dt><dd>{{localTime .}}</dd>{{end}}
+  </dl>
+
+  {{if .TriageStatus}}
+  <section class="block triage">
+    <h3>triage</h3>
+    <p><span class="badge tri tri-{{.TriageStatus}}">{{triageLabel .TriageStatus}}</span>
+      <span class="muted-text">{{if eq .TriageBy "agent"}}AI エージェント{{else}}人{{end}}が {{localTime .TriageAt}} に記録</span></p>
+    {{with .TriageNote}}<p class="triage-note">{{.}}</p>{{end}}
+    <p class="muted-text">変更・削除は <code>ghsa-watch triage set</code> / <code>clear</code> で行います。</p>
+  </section>
+  {{end}}
+
+  <section class="block">
+    <h3>場所</h3>
+    <ul class="locations">
+      {{range .Locations}}<li><code>{{.ManifestPath}}</code> {{$.PackageName}} {{.Version}} {{if .Affected}}<span class="badge sev-moderate">該当</span>{{else}}<span class="badge b-resolved">該当しない</span>{{end}}</li>{{else}}<li class="muted-text">なし（依存から外れました）</li>{{end}}
+    </ul>
+  </section>
+
+  {{with .Details}}
+  <section class="block">
+    <h3>本文</h3>
+    <div class="details">{{.}}</div>
+  </section>
+  {{end}}
+
+  <section class="block">
+    <h3>イベント</h3>
+    <ol class="events">
+      {{range .Events}}<li><time>{{localTime .At}}</time> <span class="event">{{eventLabel .Event}}</span> {{.Detail}}</li>{{else}}<li class="muted-text">なし</li>{{end}}
+    </ol>
+  </section>
+</article>
+{{- end}}
