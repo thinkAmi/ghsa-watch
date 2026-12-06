@@ -92,7 +92,7 @@ BUNDLED WITH
 `
 
 func TestParse_GemfileLock(t *testing.T) {
-	deps, err := Parse(context.Background(), "app/Gemfile.lock", []byte(gemfileLockFixture))
+	deps, err := Parse(context.Background(), "app/Gemfile.lock", []byte(gemfileLockFixture), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -130,7 +130,7 @@ private-pkg@^1.0.0:
 `
 
 func TestParse_YarnV1(t *testing.T) {
-	deps, err := Parse(context.Background(), "web/yarn.lock", []byte(yarnV1))
+	deps, err := Parse(context.Background(), "web/yarn.lock", []byte(yarnV1), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -174,7 +174,7 @@ const yarnBerry = `__metadata:
 `
 
 func TestParse_YarnBerry(t *testing.T) {
-	deps, err := Parse(context.Background(), "yarn.lock", []byte(yarnBerry))
+	deps, err := Parse(context.Background(), "yarn.lock", []byte(yarnBerry), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -208,7 +208,7 @@ const packageLockV3 = `{
 }`
 
 func TestParse_PackageLockJSON(t *testing.T) {
-	deps, err := Parse(context.Background(), "package-lock.json", []byte(packageLockV3))
+	deps, err := Parse(context.Background(), "package-lock.json", []byte(packageLockV3), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -243,7 +243,7 @@ snapshots:
 `
 
 func TestParse_PnpmLock(t *testing.T) {
-	deps, err := Parse(context.Background(), "pnpm-lock.yaml", []byte(pnpmLockV9))
+	deps, err := Parse(context.Background(), "pnpm-lock.yaml", []byte(pnpmLockV9), nil)
 	if err != nil {
 		t.Fatal(err)
 	}

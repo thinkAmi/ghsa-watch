@@ -148,8 +148,12 @@ type EntryDetail struct {
 	ModifiedAt      string
 	RawJSON         string
 	TriageNote      string
-	Locations       []EntryLocation
-	Events          []EntryEvent
+	// Source は advisory の取得元（osv / repo_advisory）、URL はリポジトリ advisory のページ。
+	Source       string
+	URL          string
+	RepoFullName string
+	Locations    []EntryLocation
+	Events       []EntryEvent
 }
 
 // ErrNotFound は該当するエントリがない。
@@ -168,11 +172,12 @@ func (s *Store) GetEntry(ctx context.Context, id int64) (*EntryDetail, error) {
 	d := &EntryDetail{EntrySummary: sum}
 	err = s.DB.QueryRowContext(ctx,
 		`SELECT COALESCE(a.details, ''), COALESCE(ap.vulnerable_range, ''),
-		   COALESCE(a.modified_at, ''), a.raw_json, COALESCE(t.note, '')
+		   COALESCE(a.modified_at, ''), a.raw_json, COALESCE(t.note, ''),
+		   a.source, COALESCE(a.url, ''), COALESCE(a.repo_full_name, '')
 		 FROM entries e JOIN advisories a ON a.vuln_id = e.vuln_id
 		 LEFT JOIN advisory_packages ap ON ap.vuln_id = e.vuln_id AND ap.package_id = e.package_id
 		 LEFT JOIN triage t ON t.entry_id = e.id
-		 WHERE e.id = ?`, id).Scan(&d.Details, &d.VulnerableRange, &d.ModifiedAt, &d.RawJSON, &d.TriageNote)
+		 WHERE e.id = ?`, id).Scan(&d.Details, &d.VulnerableRange, &d.ModifiedAt, &d.RawJSON, &d.TriageNote, &d.Source, &d.URL, &d.RepoFullName)
 	if err != nil {
 		return nil, err
 	}
@@ -245,9 +250,18 @@ func (s *Store) MarkAllRead(ctx context.Context, f EntryFilter) (int, error) {
 	return len(ids), s.MarkRead(ctx, ids, false)
 }
 
-// SyncRun は sync の実行記録。
-type SyncRun struct {
-	ID int64
+// SyncRunRecord は sync の実行記録の内容。
+type SyncRunRecord struct {
+	Command      string
+	Result       string
+	Requests     int
+	NotModified  int
+	RequestsJSON string
+	ErrorsJSON   string
+	// Pending は処理しきれなかった依存先リポジトリの数（取得をしなかった場合は nil）。
+	Pending *int
+	// Limited は回数制限で取得を打ち切った理由。
+	Limited string
 }
 
 // StartSyncRun は sync の実行記録を始める。
@@ -258,9 +272,84 @@ func (s *Store) StartSyncRun(ctx context.Context) (int64, error) {
 }
 
 // FinishSyncRun は sync の実行記録を終える。
-func (s *Store) FinishSyncRun(ctx context.Context, id int64, result string, requests int, errorsJSON string) error {
+func (s *Store) FinishSyncRun(ctx context.Context, id int64, r SyncRunRecord) error {
+	var pending sql.NullInt64
+	if r.Pending != nil {
+		pending = sql.NullInt64{Int64: int64(*r.Pending), Valid: true}
+	}
 	_, err := s.DB.ExecContext(ctx,
-		`UPDATE sync_runs SET finished_at = ?, result = ?, requests = ?, errors_json = ? WHERE id = ?`,
-		Now(), result, requests, nullStr(errorsJSON), id)
+		`UPDATE sync_runs SET finished_at = ?, result = ?, requests = ?, errors_json = ?, command = ?,
+		   requests_json = ?, not_modified = ?, pending = ?, limited = ? WHERE id = ?`,
+		Now(), r.Result, r.Requests, nullStr(r.ErrorsJSON), nullStr(r.Command),
+		nullStr(r.RequestsJSON), r.NotModified, pending, nullStr(r.Limited), id)
 	return err
+}
+
+// SyncRun は sync の実行記録。
+type SyncRun struct {
+	ID          int64
+	Command     string
+	StartedAt   string
+	FinishedAt  string
+	Result      string
+	Requests    int
+	NotModified int
+	Limited     string
+	Errors      string
+}
+
+// LastSyncRun は最後に終わった実行記録を返す。なければ nil。
+func (s *Store) LastSyncRun(ctx context.Context) (*SyncRun, error) {
+	var r SyncRun
+	err := s.DB.QueryRowContext(ctx,
+		`SELECT id, COALESCE(command, 'sync'), started_at, COALESCE(finished_at, ''), COALESCE(result, ''),
+		   requests, not_modified, COALESCE(limited, ''), COALESCE(errors_json, '')
+		 FROM sync_runs WHERE finished_at IS NOT NULL ORDER BY id DESC LIMIT 1`).
+		Scan(&r.ID, &r.Command, &r.StartedAt, &r.FinishedAt, &r.Result, &r.Requests, &r.NotModified, &r.Limited, &r.Errors)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &r, nil
+}
+
+// SourceRepoStats は依存先リポジトリの特定の状況。
+type SourceRepoStats struct {
+	// Found は特定できたパッケージ、NotFound は特定できなかったもの、Unchecked はまだ調べていないもの。
+	Found     int
+	NotFound  int
+	Unchecked int
+}
+
+// UnresolvedPackage は依存先リポジトリを特定できていないパッケージ。
+type UnresolvedPackage struct {
+	Ecosystem string
+	Name      string
+	Note      string // 空ならまだ調べていない
+}
+
+// SourceRepoStats は、第三者に問い合わせてよいパッケージについて、依存先リポジトリの特定の状況を返す。
+// unresolved が true なら、特定できていないパッケージの一覧も返す。
+func (s *Store) SourceRepoStats(ctx context.Context, excludes []string) (SourceRepoStats, []UnresolvedPackage, error) {
+	pkgs, err := s.PublicPackages(ctx, excludes)
+	if err != nil {
+		return SourceRepoStats{}, nil, err
+	}
+	var st SourceRepoStats
+	var list []UnresolvedPackage
+	for _, p := range pkgs {
+		switch {
+		case p.SourceRepo != "":
+			st.Found++
+		case p.ResolvedAt.IsZero():
+			st.Unchecked++
+			list = append(list, UnresolvedPackage{Ecosystem: p.Name.Ecosystem(), Name: p.Name.Name()})
+		default:
+			st.NotFound++
+			list = append(list, UnresolvedPackage{Ecosystem: p.Name.Ecosystem(), Name: p.Name.Name(), Note: p.Note})
+		}
+	}
+	return st, list, nil
 }

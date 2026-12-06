@@ -5,9 +5,11 @@
 //   - GitHub のトークンは api.github.com にだけ付ける
 //   - ETag / Last-Modified による条件付き取得をする
 //   - 接続先ごとのリクエスト数を数える
+//   - 回数制限（internal/ratelimit）を接続先ごとに確かめる
 package httpc
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -18,6 +20,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/thinkAmi/ghsa-watch/internal/ratelimit"
 )
 
 // Version は User-Agent に入れるバージョン。
@@ -27,11 +31,14 @@ var Version = "dev"
 const (
 	HostGitHubAPI = "api.github.com"
 	HostOSV       = "osv-vulnerabilities.storage.googleapis.com"
+	// 依存先リポジトリの特定に使う（公開レジストリのパッケージ名だけを送る。設計 §11）。
+	HostNPMRegistry = "registry.npmjs.org"
+	HostRubyGems    = "rubygems.org"
+	HostDepsDev     = "api.deps.dev"
 )
 
 // DefaultAllowedHosts は既定の許可リスト。
-// 第2段階以降で deps.dev、rubygems.org、registry.npmjs.org を加える。
-var DefaultAllowedHosts = []string{HostGitHubAPI, HostOSV}
+var DefaultAllowedHosts = []string{HostGitHubAPI, HostOSV, HostNPMRegistry, HostRubyGems, HostDepsDev}
 
 // ErrHostNotAllowed は許可リストにない接続先へのリクエスト。
 var ErrHostNotAllowed = errors.New("許可されていない接続先です")
@@ -49,8 +56,11 @@ type Client struct {
 	githubToken string
 	cache       CacheStore
 
-	mu       sync.Mutex
-	requests map[string]int
+	limiter *ratelimit.Limiter
+
+	mu          sync.Mutex
+	requests    map[string]int
+	notModified map[string]int
 }
 
 // Option は Client の設定。
@@ -61,6 +71,9 @@ func WithGitHubToken(token string) Option { return func(c *Client) { c.githubTok
 
 // WithCache は ETag の保存先を設定する。
 func WithCache(s CacheStore) Option { return func(c *Client) { c.cache = s } }
+
+// WithLimiter は回数制限の管理を設定する。
+func WithLimiter(l *ratelimit.Limiter) Option { return func(c *Client) { c.limiter = l } }
 
 // WithAllowedHosts は許可リストを置き換える（テスト用）。
 func WithAllowedHosts(hosts ...string) Option {
@@ -79,7 +92,7 @@ func WithTransport(rt http.RoundTripper) Option {
 
 // New は Client を作る。
 func New(opts ...Option) *Client {
-	c := &Client{requests: map[string]int{}}
+	c := &Client{requests: map[string]int{}, notModified: map[string]int{}}
 	c.hc = &http.Client{Timeout: 10 * time.Minute}
 	c.hc.Transport = &guard{c: c, next: http.DefaultTransport}
 	WithAllowedHosts(DefaultAllowedHosts...)(c)
@@ -123,10 +136,48 @@ func (g *guard) RoundTrip(req *http.Request) (*http.Response, error) {
 	} else {
 		req.Header.Del("Authorization")
 	}
+	free := isFree(host, req)
+	if l := g.c.limiter; l != nil {
+		if err := l.Wait(req.Context(), host, free); err != nil {
+			return nil, err
+		}
+	}
 	g.c.mu.Lock()
 	g.c.requests[host]++
 	g.c.mu.Unlock()
-	return g.next.RoundTrip(req)
+	resp, err := g.next.RoundTrip(req)
+	if err != nil {
+		if g.c.limiter != nil {
+			g.c.limiter.Observe(host, free, 0, nil, nil)
+		}
+		return nil, err
+	}
+	if resp.StatusCode == http.StatusNotModified {
+		g.c.mu.Lock()
+		g.c.notModified[host]++
+		g.c.mu.Unlock()
+	}
+	if l := g.c.limiter; l != nil {
+		var peek []byte
+		if resp.StatusCode == http.StatusForbidden {
+			// 回数制限による 403 かを本文で見分ける。読んだ分は戻しておく。
+			peek, _ = io.ReadAll(io.LimitReader(resp.Body, 4096))
+			resp.Body = struct {
+				io.Reader
+				io.Closer
+			}{io.MultiReader(bytes.NewReader(peek), resp.Body), resp.Body}
+		}
+		if le := l.Observe(host, free, resp.StatusCode, resp.Header, peek); le != nil {
+			resp.Body.Close()
+			return nil, le
+		}
+	}
+	return resp, nil
+}
+
+// isFree は回数を消費しないリクエストかを返す。
+func isFree(host string, req *http.Request) bool {
+	return host == HostGitHubAPI && req.URL.Path == "/rate_limit"
 }
 
 // Requests は接続先ごとのリクエスト数を返す。
@@ -139,6 +190,20 @@ func (c *Client) Requests() map[string]int {
 	}
 	return out
 }
+
+// NotModified は接続先ごとの 304 の数を返す。
+func (c *Client) NotModified() map[string]int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	out := make(map[string]int, len(c.notModified))
+	for k, v := range c.notModified {
+		out[k] = v
+	}
+	return out
+}
+
+// Limiter は回数制限の管理を返す（設定していなければ nil）。
+func (c *Client) Limiter() *ratelimit.Limiter { return c.limiter }
 
 // TotalRequests はリクエスト数の合計を返す。
 func (c *Client) TotalRequests() int {
@@ -230,13 +295,27 @@ type ConditionalResult struct {
 	// ETag と LastModified は 200 のときの値。Commit で保存する。
 	ETag         string
 	LastModified string
+	// Header は応答のヘッダー（Link などを読むため）。
+	Header http.Header
+	// FinalURL はリダイレクトをたどった後の URL。
+	FinalURL string
 }
 
 // GetConditional は保存済みの ETag / Last-Modified を付けて GET する。
 // haveLocal が false のとき（手元に前回の内容がないとき）は、条件を付けずに取得する。
 // 200 のときは、本文を保存し終えてから Commit を呼んで ETag を保存する。
 func (c *Client) GetConditional(ctx context.Context, rawURL string, haveLocal bool) (*ConditionalResult, error) {
+	return c.GetConditionalWithHeader(ctx, rawURL, haveLocal, nil)
+}
+
+// GetConditionalWithHeader は GetConditional に、リクエストのヘッダーを足したもの。
+func (c *Client) GetConditionalWithHeader(ctx context.Context, rawURL string, haveLocal bool, extra http.Header) (*ConditionalResult, error) {
 	header := http.Header{}
+	for k, vs := range extra {
+		for _, v := range vs {
+			header.Add(k, v)
+		}
+	}
 	if haveLocal && c.cache != nil {
 		etag, lm, err := c.cache.GetHTTPCache(ctx, rawURL)
 		if err != nil {
@@ -255,7 +334,7 @@ func (c *Client) GetConditional(ctx context.Context, rawURL string, haveLocal bo
 	}
 	if resp.StatusCode == http.StatusNotModified {
 		resp.Body.Close()
-		return &ConditionalResult{NotModified: true}, nil
+		return &ConditionalResult{NotModified: true, Header: resp.Header, FinalURL: finalURL(resp, rawURL)}, nil
 	}
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
 		defer resp.Body.Close()
@@ -265,7 +344,17 @@ func (c *Client) GetConditional(ctx context.Context, rawURL string, haveLocal bo
 		Body:         resp.Body,
 		ETag:         resp.Header.Get("ETag"),
 		LastModified: resp.Header.Get("Last-Modified"),
+		Header:       resp.Header,
+		FinalURL:     finalURL(resp, rawURL),
 	}, nil
+}
+
+// finalURL はリダイレクトをたどった後の URL を返す。
+func finalURL(resp *http.Response, rawURL string) string {
+	if resp.Request != nil && resp.Request.URL != nil {
+		return resp.Request.URL.String()
+	}
+	return rawURL
 }
 
 // Commit は条件付き取得で得た ETag / Last-Modified を保存する。

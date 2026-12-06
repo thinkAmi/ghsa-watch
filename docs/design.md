@@ -149,7 +149,7 @@ exclude_packages = ["my-company-*", "@my-org/*"]
 |---|---|---|---|
 | ロックファイル | GitHub API、またはローカル | 依存の一覧 | osv-scalibr の extractor で解析。中身はメモリ上で渡す |
 | グローバル DB 相当 | OSV の `RubyGems/all.zip`、`npm/all.zip` | 照合、`repo_only` の判定 | ETag で変更時のみ取得。**自分の依存に出てくるパッケージの advisory だけ**を DB に取り込む（npm には `MAL-` の悪性パッケージ情報が大量にあるため） |
-| 依存先リポジトリ | deps.dev、rubygems.org、npm registry | パッケージから GitHub リポジトリを特定 | パッケージ単位でキャッシュ（例: 30 日で再確認） |
+| 依存先リポジトリ | deps.dev、rubygems.org、npm registry | パッケージから GitHub リポジトリを特定 | パッケージ単位でキャッシュ（30 日で再確認）。先にレジストリ（npm は `/{name}/latest`、RubyGems は `/api/v1/gems/{name}.json`）のリンクを見て、GitHub のリンクがないときだけ deps.dev を使う |
 | リポジトリ advisory | `GET /repos/{owner}/{repo}/security-advisories` | グローバル DB 未掲載の GHSA の検出 | ETag 付きで取得。304 は回数制限を消費しない |
 
 ## 7. sync の処理フロー
@@ -184,6 +184,9 @@ ghsa-watch inventory                                        # 1 だけ
 ghsa-watch fetch                                            # 2〜4 だけ
 ghsa-watch match                                            # 5〜6 だけ（ネットワーク不要）
 ```
+
+- `--repo` で絞るのは 1（棚卸し）と 5〜6（照合）だけ。2〜4 で取得する脆弱性データは、すべてのリポジトリで共通
+- `fetch` と `match` は、取得済みのリポジトリ advisory から自分の依存に関係するものを選び直し、`repo_only` を判定し直す（通信しない）
 
 ## 8. 照合とエントリの状態
 
@@ -290,6 +293,17 @@ sync_runs(id, started_at, finished_at, result, requests, errors_json)
 - `manifest_packages.is_public`: マニフェストごとの公開レジストリ判定
 - `advisories.aliases`、`entries.severity`、`entries.withdrawn_at`: 別名の表示、深刻度の上昇と取り下げの検知
 
+第2段階では、次の列を追加した（`internal/store/migrations/0002_repo_advisories.sql`）。
+
+- `packages.source_repo_note`: 依存先リポジトリを特定できなかった理由
+- `advisories.repo_full_name`、`advisories.url`: リポジトリ advisory の取得元と、そのページの URL
+- `rate_limits.backoff`、`rate_limits.reason`: 2 次制限が続いた回数と、制限中の理由
+- `fetch_queue.pending`: 今回の巡回でまだ取得していないか。未処理のものが残っていれば次回はその続きから、残っていなければ全件で次の巡回を始める
+- `fetch_queue.body`: 最後に 200 で取得した advisory の一覧（使う項目だけ）。304 のときはこれを使い、依存が増えたときも取り直さずに選び直せる
+- `fetch_queue.last_status`、`fetch_queue.last_error`: 最後の取得結果（304 の割合を見込み回数の計算に使う）
+- `fetch_queue.url`: 名前が変わったリポジトリのリダイレクト先。301 も回数制限を消費するので、次回からはここに直接問い合わせる
+- `sync_runs.command`、`requests_json`、`not_modified`、`pending`、`limited`: 実行したコマンド、接続先ごとのリクエスト数、304 の数、未処理件数、取得を打ち切った理由
+
 次の段階（依存経路）では、`manifest_packages` に経路を保存するテーブル（例: `dependency_edges(manifest_id, parent_package_id, child_package_id)`）を追加する。
 
 ## 10. API の回数制限への対応
@@ -311,6 +325,15 @@ sync_runs(id, started_at, finished_at, result, requests, errors_json)
 5. **2 次制限**: 403 / 429 を受けたら、`retry-after`（なければ 1 分から始めて、続くたびに延ばす）を `blocked_until` に記録する。リクエストは直列か少ない並列数で送る
 6. **多重起動の防止**: ロックファイルで、同時に 1 つの `sync` しか実行できないようにする
 7. **GitHub 以外の接続先**（deps.dev、rubygems.org、npm registry）も、接続先ごとに同じ仕組みで扱う
+
+第2段階の実装では、次のようにした。
+
+- 回数制限は `internal/ratelimit` にまとめ、`internal/httpc` がすべてのリクエストの前後で確かめる
+- `max_requests_per_sync` は GitHub API だけに使う（設定が `[github]` の下にあるため）。数えるのは回数制限を消費したリクエストで、304 と `/rate_limit` は数えない
+- 予備の回数（`reserve`）は、トークンがないときは使わない（トークンなしの上限は IP 単位で、`gh` などと共有しないため）
+- 403 は、`retry-after` があるか、`x-ratelimit-remaining` が 0 か、本文に "rate limit" があるときだけ回数制限とみなす（権限不足の 403 と区別する）
+- 依存先リポジトリの advisory は 2 並列、依存先リポジトリの特定は npm 8 並列・RubyGems 3 並列で取得する。rubygems.org は 1 秒に 10 回までなので、120 ms の間隔を空ける
+- 回数制限で止まった依存先リポジトリだけを未処理として残す。通信の失敗や 5xx はエラーとして記録し、次の巡回でやり直す
 
 ### 10.3 規模の見積もり
 
@@ -344,15 +367,19 @@ private リポジトリの名前、ロックファイルのパス、設定ファ
 | GitHub（`path` 方式の `git fetch`） | リモートの URL | 含まれる（普段の `git fetch` と同じ） |
 | GitHub（依存先リポジトリの advisory 取得） | 公開されている依存先リポジトリの名前 | 含まれない |
 | OSV のデータ（GCS） | エコシステム名だけ | 含まれない |
-| deps.dev、rubygems.org、npm registry | 公開レジストリにあるパッケージの名前（バージョンは送らない） | 含まれない |
+| deps.dev、rubygems.org、npm registry | 公開レジストリにあるパッケージの名前（自分が使っているバージョンは送らない。deps.dev には deps.dev が既定とするバージョンを送る） | 含まれない |
 
 ### 11.2 担保の方法
 
 1. 外部への HTTP 通信は 1 つのクライアントに集め、接続先を許可リストで制限する
 2. 第三者向けの問い合わせ関数は、「公開レジストリのパッケージ名」を表す専用の型しか受け取らない
+   - 型は `internal/pubpkg` の `Name`。作るのは `store.PublicPackages` だけで、ほかの場所で作っていないことをテストで確かめる
 3. 公開レジストリ由来のパッケージだけを問い合わせる
    - Gemfile.lock の `GEM remote: https://rubygems.org/` 以外（`GIT` / `PATH`、社内 gem サーバー）は対象外
    - npm の `resolved` が `registry.npmjs.org` 以外（GitHub Packages、`git+ssh://` など）は対象外
+   - pnpm と yarn berry（ロックファイルにレジストリの URL がない）は、ロックファイルと同じディレクトリからリポジトリのルートまでの `.npmrc` と `.yarnrc.yml` を読み、npmjs 以外のレジストリを指定したスコープは対象外。既定のレジストリが npmjs 以外なら、そのロックファイルのすべてが対象外。`.yarnrc.yml` の `npmScopes` に書かれたスコープは、npmjs を明示していない限り対象外（認証付きの private パッケージのことがあるため）
+   - 1 つでも公開レジストリ以外から取得しているマニフェストがあるパッケージは対象外
+   - レジストリにない名前（private パッケージの名前かもしれない）は、deps.dev には送らない
    - 設定ファイルの `privacy.exclude_packages` に一致するものは対象外
 4. テストで、GitHub 以外への全リクエスト（URL、ヘッダー、ボディ）に、設定したリポジトリ名が含まれないことを確認する
 5. `User-Agent` は汎用の値（`ghsa-watch/<version>`）にし、利用統計は送らない
@@ -544,6 +571,7 @@ mise use go:golang.org/x/tools/gopls@latest
 │   ├── inventory/         # osv-scalibr での解析
 │   ├── advisory/          # OSV 取り込み、リポジトリ advisory 取得
 │   ├── resolve/           # パッケージ → 依存先リポジトリ
+│   ├── pubpkg/            # 「公開レジストリのパッケージ名」の型
 │   ├── match/             # 照合とエントリ更新
 │   ├── httpc/             # 外部通信の一元化（許可リスト、ETag、回数制限）
 │   ├── ratelimit/
@@ -576,6 +604,8 @@ mise use go:golang.org/x/tools/gopls@latest
 - 依存経路の解析を始めるまでの間、次の 2 点を MVP に含めるか
   - `agent show` に経路確認用のコマンド（`yarn why` など）を添える
   - Gemfile.lock の `DEPENDENCIES` から直接依存かどうかを判定する
+- （決定済み）pnpm と yarn berry の公開判定: `.npmrc` と `.yarnrc.yml` も読む（§11.2 の 3）。設定ファイルがあるときだけ、`github` 方式では取得の API を余計に使う。`~/.npmrc` にしかないスコープは検出できないので、`privacy.exclude_packages` で補う（2026-12-06）
+- （決定済み）`repo_only` の判定: GHSA ID が、手元にある OSV の all.zip のファイル名（`<ID>.json`）にあるかで判定する。自分の依存の advisory だけを取り込んだ DB では、別のパッケージ名で掲載されたものを判定できないため（2026-12-06）
 - （決定済み）ツールの名称とモジュールパス: `ghsa-watch`、`github.com/thinkAmi/ghsa-watch`（2026-12-06）
 - （決定済み）既定の置き場所: 設定 `~/.config/ghsa-watch/config.toml`、DB `~/.local/share/ghsa-watch/ghsa-watch.sqlite`、OSV の all.zip `~/.cache/ghsa-watch/osv/`。macOS でも XDG 風のパスを使い、フラグ・環境変数（`GHSA_WATCH_CONFIG`、`GHSA_WATCH_DB`、`GHSA_WATCH_HOME`）で上書きできる。リポジトリ内に置かないのは、private リポジトリ名を含む設定が公開リポジトリに入るのを防ぐためと、AI エージェントが別のディレクトリから実行するため。忘れたときは `ghsa-watch paths` で確認する（2026-12-06）
 

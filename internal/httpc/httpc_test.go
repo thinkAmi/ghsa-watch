@@ -7,6 +7,8 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+
+	"github.com/thinkAmi/ghsa-watch/internal/ratelimit"
 )
 
 type rtFunc func(*http.Request) (*http.Response, error)
@@ -48,7 +50,8 @@ func TestAllowList(t *testing.T) {
 		"https://example.com/",
 		"http://api.github.com/repos/o/r",     // https 以外
 		"https://api.github.com:8443/repos/x", // ポート指定
-		"https://deps.dev/",                   // 第1段階では許可しない
+		"https://deps.dev/",                   // API は api.deps.dev。Web 画面には送らない
+		"https://registry.yarnpkg.com/lodash", // 使わない接続先
 	} {
 		if _, _, err := c.Get(ctx, u, nil); !errors.Is(err, ErrHostNotAllowed) {
 			t.Errorf("%s: err = %v", u, err)
@@ -80,18 +83,26 @@ func TestHeaders(t *testing.T) {
 	if _, _, err := c.Get(ctx, "https://"+HostOSV+"/npm/all.zip", http.Header{"Authorization": {"Bearer leaked"}}); err != nil {
 		t.Fatal(err)
 	}
+	// 第2段階で足した接続先（依存先リポジトリの特定）にも、トークンは付けない
+	for _, h := range []string{HostRubyGems, HostNPMRegistry, HostDepsDev} {
+		if _, _, err := c.Get(ctx, "https://"+h+"/x", nil); err != nil {
+			t.Fatalf("%s: %v", h, err)
+		}
+	}
 	if got := seen[0].Header.Get("Authorization"); got != "Bearer secret-token" {
 		t.Errorf("GitHub の Authorization = %q", got)
 	}
-	if got := seen[1].Header.Get("Authorization"); got != "" {
-		t.Errorf("OSV に Authorization が付きました: %q", got)
+	for _, r := range seen[1:] {
+		if got := r.Header.Get("Authorization"); got != "" {
+			t.Errorf("%s に Authorization が付きました: %q", r.URL.Host, got)
+		}
 	}
 	for _, r := range seen {
 		if ua := r.Header.Get("User-Agent"); ua != "ghsa-watch/"+Version {
 			t.Errorf("User-Agent = %q", ua)
 		}
 	}
-	if c.TotalRequests() != 2 || c.Requests()[HostOSV] != 1 {
+	if c.TotalRequests() != 5 || c.Requests()[HostOSV] != 1 {
 		t.Errorf("requests = %v", c.Requests())
 	}
 }
@@ -151,5 +162,51 @@ func TestStatusError(t *testing.T) {
 	_, _, err := c.Get(context.Background(), "https://api.github.com/repos/o/private", nil)
 	if !IsStatus(err, 404) {
 		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestLimiter(t *testing.T) {
+	l := ratelimit.New()
+	l.SetBudget(HostGitHubAPI, 1)
+	var sent int
+	c := New(WithLimiter(l), WithTransport(rtFunc(func(r *http.Request) (*http.Response, error) {
+		sent++
+		switch r.URL.Path {
+		case "/rate_limit":
+			return resp(200, `{}`, nil), nil
+		case "/forbidden":
+			return resp(403, `{"message":"Resource not accessible by integration"}`, nil), nil
+		case "/secondary":
+			return resp(403, `{"message":"You have exceeded a secondary rate limit."}`, nil), nil
+		}
+		return resp(200, "ok", nil), nil
+	})))
+	ctx := context.Background()
+
+	// 権限不足の 403 は、本文を読んだうえで StatusError として返す
+	_, _, err := c.Get(ctx, "https://rubygems.org/forbidden", nil)
+	var se *StatusError
+	if !errors.As(err, &se) || !strings.Contains(se.Body, "not accessible") {
+		t.Fatalf("err = %v", err)
+	}
+	// 2 次制限の 403 は回数制限として扱い、その接続先にはもう送らない
+	if _, _, err := c.Get(ctx, "https://rubygems.org/secondary", nil); !errors.Is(err, ratelimit.ErrLimited) {
+		t.Fatalf("err = %v", err)
+	}
+	before := sent
+	if _, _, err := c.Get(ctx, "https://rubygems.org/other", nil); !errors.Is(err, ratelimit.ErrLimited) || sent != before {
+		t.Fatalf("制限中に送りました: %v", err)
+	}
+	// /rate_limit は回数を消費しないので、上限（1 回）に数えない
+	for i := 0; i < 3; i++ {
+		if _, _, err := c.Get(ctx, "https://api.github.com/rate_limit", nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, _, err := c.Get(ctx, "https://api.github.com/repos/o/r", nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := c.Get(ctx, "https://api.github.com/repos/o/r2", nil); !errors.Is(err, ratelimit.ErrLimited) {
+		t.Fatalf("上限を超えて送りました: %v", err)
 	}
 }

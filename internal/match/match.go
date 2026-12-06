@@ -149,7 +149,9 @@ func (d *desiredEntry) anyAffected() bool {
 func evaluate(ctx context.Context, st *store.Store, inputs []store.MatchInput) (map[key]*desiredEntry, error) {
 	ids := map[string]bool{}
 	for _, in := range inputs {
-		ids[in.VulnID] = true
+		if in.Source != "repo_advisory" {
+			ids[in.VulnID] = true
+		}
 	}
 	idList := make([]string, 0, len(ids))
 	for id := range ids {
@@ -177,7 +179,7 @@ func evaluate(ctx context.Context, st *store.Store, inputs []store.MatchInput) (
 	out := map[key]*desiredEntry{}
 	for _, in := range inputs {
 		v := vulns[in.VulnID]
-		if v == nil {
+		if v == nil && in.Source != "repo_advisory" {
 			continue
 		}
 		k := key{in.RepoID, in.VulnID, in.PackageID}
@@ -190,8 +192,16 @@ func evaluate(ctx context.Context, st *store.Store, inputs []store.MatchInput) (
 			d = &desiredEntry{PackageName: in.PackageName, Severity: in.Severity, WithdrawnAt: in.WithdrawnAt, Kind: kind, PatchedVers: in.PatchedVers}
 			out[k] = d
 		}
-		pkg := &extractor.Package{Name: in.PackageName, Version: in.Version, PURLType: purlType(in.Ecosystem)}
-		affected := len(osvlocal.VulnerabilitiesAffectingPackage([]*osvpb.Vulnerability{v}, pkg)) > 0
+		var affected bool
+		if in.Source == "repo_advisory" {
+			// リポジトリ advisory は vulnerable_version_range を自前で読む（設計 §8.1）。
+			// 読めない範囲やバージョンは、見落とさないよう該当とみなす。
+			ok, err := rangeAffects(in.VulnerableRange, in.Ecosystem, in.Version)
+			affected = ok || err != nil
+		} else {
+			pkg := &extractor.Package{Name: in.PackageName, Version: in.Version, PURLType: purlType(in.Ecosystem)}
+			affected = len(osvlocal.VulnerabilitiesAffectingPackage([]*osvpb.Vulnerability{v}, pkg)) > 0
+		}
 		d.Locations = append(d.Locations, Location{ManifestID: in.ManifestID, ManifestPath: in.ManifestPath, Version: in.Version, Affected: affected})
 	}
 	return out, nil

@@ -15,9 +15,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/thinkAmi/ghsa-watch/internal/config"
-	"github.com/thinkAmi/ghsa-watch/internal/httpc"
 	"github.com/thinkAmi/ghsa-watch/internal/store"
-	"github.com/thinkAmi/ghsa-watch/internal/syncer"
 )
 
 // common は全コマンド共通のオプション。
@@ -117,107 +115,6 @@ func cmdPaths(_ context.Context, args []string, stdout, stderr io.Writer) error 
 	fmt.Fprintf(stdout, "\n上書きの方法: --config / --db、環境変数 %s / %s、%s（すべてを 1 つのディレクトリにまとめる）\n",
 		config.EnvConfig, config.EnvDB, config.EnvHome)
 	return nil
-}
-
-func cmdSync(ctx context.Context, args []string, stdout, stderr io.Writer) error {
-	var c common
-	var opt syncer.Options
-	fs := newFlagSet("sync", stderr, &c, "sync [--repo <name>] [--dry-run] [--full] [--offline]")
-	fs.StringVar(&opt.Repo, "repo", "", "対象のリポジトリ（表示名か owner/repo）")
-	fs.BoolVar(&opt.DryRun, "dry-run", false, "エントリを更新せず、変化だけ表示する")
-	fs.BoolVar(&opt.Full, "full", false, "キャッシュを無視して取り直す")
-	fs.BoolVar(&opt.Offline, "offline", false, "外部と通信しない（手元のデータで照合する）")
-	var verbose bool
-	fs.BoolVar(&verbose, "verbose", false, "変化をすべて表示する")
-	if _, err := parseArgs(fs, args); err != nil {
-		return err
-	}
-	p, err := c.paths()
-	if err != nil {
-		return err
-	}
-	cfg, err := config.Load(p.Config)
-	if err != nil {
-		return err
-	}
-	st, err := store.Open(ctx, p.DB)
-	if err != nil {
-		return err
-	}
-	defer st.Close()
-
-	s := &syncer.Syncer{
-		Config: cfg,
-		Store:  st,
-		Paths:  p,
-		Out:    stdout,
-		Log:    stderr,
-		NewClient: func(token string) *httpc.Client {
-			return httpc.New(httpc.WithGitHubToken(token), httpc.WithCache(st))
-		},
-	}
-	sum, err := s.Run(ctx, opt)
-	if sum != nil {
-		printSyncSummary(ctx, stdout, st, sum, opt, verbose)
-	}
-	if err != nil {
-		return err
-	}
-	if len(sum.Errors) > 0 {
-		return fmt.Errorf("一部の処理でエラーがありました（%d 件）", len(sum.Errors))
-	}
-	return nil
-}
-
-var eventLabels = map[string]string{
-	"created":     "新着",
-	"promoted":    "DB 掲載",
-	"reopened":    "再発",
-	"severity_up": "深刻度↑",
-	"withdrawn":   "取り下げ",
-	"resolved":    "解消",
-	"updated":     "更新",
-}
-
-const maxChangeLines = 30
-
-func printSyncSummary(ctx context.Context, w io.Writer, st *store.Store, sum *syncer.Summary, opt syncer.Options, verbose bool) {
-	repos, _ := st.Repos(ctx)
-	names := map[int64]string{}
-	for _, r := range repos {
-		names[r.ID] = r.Name
-	}
-	m := sum.Match
-	fmt.Fprintln(w)
-	if opt.DryRun {
-		fmt.Fprintln(w, "（ドライラン: エントリは更新していません）")
-	}
-	if len(m.Changes) > 0 {
-		tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
-		for i, ch := range m.Changes {
-			if i >= maxChangeLines && !verbose {
-				fmt.Fprintf(tw, "…ほか %d 件（すべて表示するには --verbose。一覧は ghsa-watch list）\n", len(m.Changes)-i)
-				break
-			}
-			id := fmt.Sprintf("#%d", ch.EntryID)
-			if opt.DryRun && ch.Event == "created" {
-				id = "-"
-			}
-			fmt.Fprintf(tw, "[%s]\t%s\t%s\t%s\t%s\n", eventLabels[ch.Event], id, names[ch.RepoID], ch.VulnID, ch.Detail)
-		}
-		tw.Flush()
-		fmt.Fprintln(w)
-	}
-	fmt.Fprintf(w, "新着 %d 件、再発 %d 件、解消 %d 件、深刻度↑ %d 件、取り下げ %d 件、更新 %d 件\n",
-		m.Count("created"), m.Count("reopened"), m.Count("resolved"), m.Count("severity_up"), m.Count("withdrawn"), m.Count("updated"))
-	fmt.Fprintf(w, "リポジトリ %d 件（失敗 %d 件）、解析したロックファイル %d 件、外部へのリクエスト %d 回\n",
-		sum.Repos, sum.ReposFailed, sum.Manifests, sum.Requests)
-	if len(sum.Errors) > 0 {
-		fmt.Fprintln(w, "エラー:")
-		for _, e := range sum.Errors {
-			fmt.Fprintln(w, "  -", e)
-		}
-	}
 }
 
 func cmdList(ctx context.Context, args []string, stdout, stderr io.Writer) error {
@@ -382,7 +279,12 @@ func cmdShow(ctx context.Context, args []string, stdout, stderr io.Writer) error
 	if d.TriageStatus != "" {
 		row("triage", d.TriageStatus+" "+d.TriageNote)
 	}
-	if strings.HasPrefix(d.VulnID, "GHSA-") {
+	if d.Source == "repo_advisory" {
+		row("取得元", "リポジトリ advisory（"+d.RepoFullName+"）")
+	}
+	if d.URL != "" {
+		row("URL", d.URL)
+	} else if strings.HasPrefix(d.VulnID, "GHSA-") {
 		row("URL", "https://github.com/advisories/"+d.VulnID)
 	} else {
 		row("URL", "https://osv.dev/vulnerability/"+d.VulnID)

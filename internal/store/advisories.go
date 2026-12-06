@@ -19,7 +19,11 @@ type Advisory struct {
 	ModifiedAt  string
 	WithdrawnAt string
 	RawJSON     string
-	Packages    []AdvisoryPackage
+	// RepoFullName は source = repo_advisory のときの取得元リポジトリ（owner/repo）。
+	RepoFullName string
+	// URL は画面や CLI に出す URL（リポジトリ advisory のページ）。
+	URL      string
+	Packages []AdvisoryPackage
 }
 
 // AdvisoryPackage は advisory が影響するパッケージ 1 つ。
@@ -55,6 +59,15 @@ func (s *Store) SaveOSVAdvisories(ctx context.Context, advs []Advisory, packageI
 			}
 		}
 
+		// リポジトリ advisory としてあったものがグローバル DB に入った場合は、OSV の内容で置き換える。
+		// リポジトリ advisory 側の対象パッケージは消しておく（OSV の対象パッケージで入れ直す）。
+		promoteStmt, err := tx.PrepareContext(ctx,
+			`DELETE FROM advisory_packages WHERE vuln_id = ?
+			   AND EXISTS (SELECT 1 FROM advisories WHERE vuln_id = ? AND source = 'repo_advisory')`)
+		if err != nil {
+			return err
+		}
+		defer promoteStmt.Close()
 		advStmt, err := tx.PrepareContext(ctx,
 			`INSERT INTO advisories(vuln_id, source, in_global_db, severity, summary, details, aliases,
 			   published_at, modified_at, withdrawn_at, raw_json)
@@ -63,7 +76,8 @@ func (s *Store) SaveOSVAdvisories(ctx context.Context, advs []Advisory, packageI
 			   source = excluded.source, in_global_db = excluded.in_global_db, severity = excluded.severity,
 			   summary = excluded.summary, details = excluded.details, aliases = excluded.aliases,
 			   published_at = excluded.published_at, modified_at = excluded.modified_at,
-			   withdrawn_at = excluded.withdrawn_at, raw_json = excluded.raw_json`)
+			   withdrawn_at = excluded.withdrawn_at, raw_json = excluded.raw_json,
+			   repo_full_name = NULL, url = NULL`)
 		if err != nil {
 			return err
 		}
@@ -78,6 +92,9 @@ func (s *Store) SaveOSVAdvisories(ctx context.Context, advs []Advisory, packageI
 		defer apStmt.Close()
 
 		for _, a := range advs {
+			if _, err := promoteStmt.ExecContext(ctx, a.VulnID, a.VulnID); err != nil {
+				return err
+			}
 			if _, err := advStmt.ExecContext(ctx, a.VulnID, a.Source, boolInt(a.InGlobalDB), nullStr(a.Severity),
 				nullStr(a.Summary), nullStr(a.Details), nullStr(a.Aliases),
 				nullStr(a.PublishedAt), nullStr(a.ModifiedAt), nullStr(a.WithdrawnAt), a.RawJSON); err != nil {
@@ -107,13 +124,17 @@ type MatchInput struct {
 	WithdrawnAt  string
 	InGlobalDB   bool
 	PatchedVers  string
+	// Source は osv か repo_advisory。
+	Source string
+	// VulnerableRange は repo_advisory の影響範囲（">= 1.0, < 1.2.3" を " || " でつないだもの）。
+	VulnerableRange string
 }
 
 // MatchInputs はリポジトリの依存と advisory の組をすべて返す。repoIDs が空なら全リポジトリ。
 func (s *Store) MatchInputs(ctx context.Context, repoIDs []int64) ([]MatchInput, error) {
 	q := `SELECT m.repo_id, m.id, m.path, p.id, p.ecosystem, p.name, mp.version,
 	        a.vuln_id, COALESCE(a.severity, ''), COALESCE(a.withdrawn_at, ''), a.in_global_db,
-	        COALESCE(ap.patched_versions, '')
+	        COALESCE(ap.patched_versions, ''), a.source, COALESCE(ap.vulnerable_range, '')
 	      FROM manifest_packages mp
 	      JOIN manifests m ON m.id = mp.manifest_id
 	      JOIN packages p ON p.id = mp.package_id
@@ -137,7 +158,7 @@ func (s *Store) MatchInputs(ctx context.Context, repoIDs []int64) ([]MatchInput,
 		var mi MatchInput
 		var inGlobal int
 		if err := rows.Scan(&mi.RepoID, &mi.ManifestID, &mi.ManifestPath, &mi.PackageID, &mi.Ecosystem, &mi.PackageName,
-			&mi.Version, &mi.VulnID, &mi.Severity, &mi.WithdrawnAt, &inGlobal, &mi.PatchedVers); err != nil {
+			&mi.Version, &mi.VulnID, &mi.Severity, &mi.WithdrawnAt, &inGlobal, &mi.PatchedVers, &mi.Source, &mi.VulnerableRange); err != nil {
 			return nil, err
 		}
 		mi.InGlobalDB = inGlobal != 0

@@ -23,6 +23,10 @@ const usage = `使い方: ghsa-watch <コマンド> [オプション]
   init      設定ファイルのひな形を作る
   paths     設定ファイル・DB・キャッシュの置き場所を表示する
   sync      依存の棚卸しから照合、エントリの更新までを実行する
+  inventory sync のうち、依存の棚卸しだけを実行する
+  fetch     sync のうち、脆弱性データと依存先リポジトリの advisory の取得だけを実行する
+  match     sync のうち、照合とエントリの更新だけを実行する（通信しない）
+  status    API の回数制限、未処理の件数、最終 sync を表示する
   list      エントリの一覧を表示する
   show      エントリの詳細を表示する
   read      エントリを既読（--unread で未読）にする
@@ -55,8 +59,10 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		err = cmdInit(ctx, rest, stdout, stderr)
 	case "paths":
 		err = cmdPaths(ctx, rest, stdout, stderr)
-	case "sync":
-		err = cmdSync(ctx, rest, stdout, stderr)
+	case "sync", "inventory", "fetch", "match":
+		err = cmdSyncLike(ctx, syncCommands[cmd], rest, stdout, stderr)
+	case "status":
+		err = cmdStatus(ctx, rest, stdout, stderr)
 	case "list":
 		err = cmdList(ctx, rest, stdout, stderr)
 	case "show":

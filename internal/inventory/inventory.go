@@ -77,7 +77,8 @@ func EcosystemOf(p string) (string, bool) {
 
 // Parse はロックファイルの内容を解析する。p はリポジトリのルートからの相対パス。
 // 中身はメモリ上で渡し、ディスクには書かない。
-func Parse(ctx context.Context, p string, content []byte) ([]Dep, error) {
+// rc は pnpm と yarn berry の公開判定に使うレジストリの設定（nil ならすべて npmjs とみなす）。
+func Parse(ctx context.Context, p string, content []byte, rc *RegistryConfig) ([]Dep, error) {
 	k, ok := kinds[path.Base(p)]
 	if !ok {
 		return nil, fmt.Errorf("対応していないロックファイルです: %s", p)
@@ -111,12 +112,13 @@ func Parse(ctx context.Context, p string, content []byte) ([]Dep, error) {
 		g := scanGemfileLock(content)
 		classify = g.classify
 	case "yarn.lock":
-		y := newYarnSources(content)
+		y := newYarnSources(content, rc)
 		classify = y.classify
 	case "pnpm-lock.yaml":
 		classify = func(pkg *extractor.Package) (bool, *bool) {
-			// pnpm の extractor はレジストリの URL を返さないため、git 由来以外を公開とみなす。
-			return pkg.PURLType == purl.TypeNPM, nil
+			// pnpm の extractor はレジストリの URL を返さないため、git 由来以外で、
+			// .npmrc などで npmjs 以外のレジストリを指定していないものを公開とみなす。
+			return pkg.PURLType == purl.TypeNPM && rc.IsPublic(pkg.Name), nil
 		}
 	case "package-lock.json":
 		classify = func(pkg *extractor.Package) (bool, *bool) {
@@ -227,10 +229,11 @@ func (g gemfileLock) classify(pkg *extractor.Package) (bool, *bool) {
 // yarnSources は yarn.lock の各パッケージの取得元を読む。
 type yarnSources struct {
 	lines []string
+	rc    *RegistryConfig
 }
 
-func newYarnSources(content []byte) yarnSources {
-	return yarnSources{lines: strings.Split(string(content), "\n")}
+func newYarnSources(content []byte, rc *RegistryConfig) yarnSources {
+	return yarnSources{lines: strings.Split(string(content), "\n"), rc: rc}
 }
 
 func (y yarnSources) classify(pkg *extractor.Package) (bool, *bool) {
@@ -254,7 +257,7 @@ func (y yarnSources) classify(pkg *extractor.Package) (bool, *bool) {
 		}
 		// yarn v2 以降: resolution: "name@npm:1.2.3"（レジストリの URL は .yarnrc.yml 側にある）
 		if v, ok := strings.CutPrefix(t, "resolution: "); ok {
-			return strings.Contains(strings.Trim(v, `"`), "@npm:"), nil
+			return strings.Contains(strings.Trim(v, `"`), "@npm:") && y.rc.IsPublic(pkg.Name), nil
 		}
 	}
 	return false, nil
