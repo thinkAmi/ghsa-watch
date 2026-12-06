@@ -19,6 +19,7 @@ import (
 	"path"
 	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -78,6 +79,10 @@ type Syncer struct {
 	GitHubBaseURL string
 	// Now は現在時刻（テスト用）。
 	Now func() time.Time
+
+	// logMu は Log への書き込みを直列にする。advisory の取得は並列で行い、
+	// 各 goroutine が logf を呼ぶため。
+	logMu sync.Mutex
 }
 
 // Summary は sync の結果。
@@ -115,6 +120,8 @@ type GitHubUsage struct {
 
 func (s *Syncer) logf(format string, args ...any) {
 	if s.Log != nil {
+		s.logMu.Lock()
+		defer s.logMu.Unlock()
 		fmt.Fprintf(s.Log, format+"\n", args...)
 	}
 }
