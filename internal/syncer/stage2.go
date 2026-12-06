@@ -235,6 +235,23 @@ func (s *Syncer) resolvePackages(ctx context.Context, client *httpc.Client, sum 
 	}
 }
 
+// checkGlobal は、repo_only の候補がグローバル DB（別のエコシステムを含む）に載っていないかを確かめる。
+func (s *Syncer) checkGlobal(ctx context.Context, client *httpc.Client, sum *Summary) {
+	c := &advisory.GlobalChecker{Client: client, Store: s.Store, BaseURL: s.GitHubBaseURL, Now: s.now}
+	res, err := c.Check(ctx)
+	sum.GlobalCheck = res
+	if err != nil {
+		sum.Errors = append(sum.Errors, err.Error())
+		return
+	}
+	if res.Limited != nil {
+		s.addLimited(sum, res.Limited.Error())
+	}
+	if res.Checked > 0 {
+		s.logf("グローバル DB に問い合わせました: %d 件（掲載済み %d 件）", res.Checked, res.Found)
+	}
+}
+
 // fetchRepoAdvisories は依存先リポジトリの advisory を取得する（設計 §7 の 4）。
 func (s *Syncer) fetchRepoAdvisories(ctx context.Context, client *httpc.Client, l *ratelimit.Limiter, sum *Summary, opt Options) {
 	f := &advisory.RepoAdvisoryFetcher{

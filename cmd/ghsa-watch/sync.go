@@ -148,6 +148,9 @@ func printSyncSummary(ctx context.Context, w io.Writer, st *store.Store, sum *sy
 			f := sum.Fetch
 			fmt.Fprintf(w, "リポジトリ advisory: %d 件中 %d 件を取得（200: %d、304: %d、失敗: %d）、未処理 %d 件\n",
 				f.Queue, f.Fetched+f.NotModified+f.Failed, f.Fetched, f.NotModified, f.Failed, f.Pending)
+			if g := sum.GlobalCheck; g.Checked > 0 {
+				fmt.Fprintf(w, "グローバル DB への確認: %d 件（別のエコシステムなどで掲載済み %d 件）\n", g.Checked, g.Found)
+			}
 		}
 	}
 	if has(syncer.PhaseFetch) || has(syncer.PhaseMatch) {

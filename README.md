@@ -115,7 +115,7 @@ sync は次の順に処理します。
 1. 依存の棚卸し（ロックファイルの解析）
 2. OSV の all.zip の取得と取り込み
 3. 依存先リポジトリの特定（公開レジストリのパッケージだけ。結果は 30 日使う）
-4. 依存先リポジトリの advisory の取得（`GET /repos/{owner}/{repo}/security-advisories`）。GHSA ID が OSV にないものは `repo_only`（グローバル DB 未掲載）になる
+4. 依存先リポジトリの advisory の取得（`GET /repos/{owner}/{repo}/security-advisories`）。GHSA ID が OSV にないものは `repo_only`（グローバル DB 未掲載）になる。OSV に見つからないものだけ、GitHub のグローバル DB（`GET /advisories/{ghsa_id}`）でも確かめる（別のエコシステムにだけ載っているものがあるため）
 5. 照合とエントリの更新
 
 初回は OSV の all.zip のダウンロードと、依存先リポジトリの特定に数分かかります。2 回目以降は、リポジトリの HEAD とロックファイルのハッシュ、all.zip と advisory の ETag が変わっていなければ取得を省略します（GitHub API の 304 は回数制限を消費しません）。

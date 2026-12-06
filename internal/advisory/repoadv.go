@@ -95,7 +95,7 @@ type RepoAdvisoryFetcher struct {
 	Store  *store.Store
 	// BaseURL はテスト用。空なら GitHubBaseURL。
 	BaseURL string
-	// Workers は並列数（既定 2）。GitHub の 2 次制限を避けるため少なくする。
+	// Workers は並列数（既定 4）。GitHub の 2 次制限を避けるため少なくする（受けたら ratelimit が止める）。
 	Workers int
 	// Full なら ETag を使わずに取り直す。
 	Full bool
@@ -125,7 +125,7 @@ func (f *RepoAdvisoryFetcher) Fetch(ctx context.Context) (FetchResult, error) {
 
 	workers := f.Workers
 	if workers <= 0 {
-		workers = 2
+		workers = 4
 	}
 	ch := make(chan store.FetchItem)
 	var mu sync.Mutex
@@ -344,9 +344,12 @@ func nextLink(h http.Header) string {
 	return ""
 }
 
-// GlobalIndex はグローバル DB（OSV の all.zip）にある GHSA ID の一覧。
+// GlobalIndex はグローバル DB にある GHSA ID の一覧。
+// OSV の all.zip のファイル名と、GitHub のグローバル DB に問い合わせて掲載済みと確かめたもの。
 type GlobalIndex struct {
 	ids map[string]bool
+	// checked は GET /advisories/{ghsa_id} で掲載済みと確かめたもの（別のエコシステムにだけ載っているものなど）。
+	checked map[string]bool
 	// Missing は手元に all.zip がないエコシステム。
 	Missing []string
 }
@@ -377,7 +380,7 @@ func LoadGlobalIndex(cacheDir string, ecosystems []string) (GlobalIndex, error) 
 }
 
 // Has は GHSA ID がグローバル DB にあるかを返す。
-func (g GlobalIndex) Has(id string) bool { return g.ids[id] }
+func (g GlobalIndex) Has(id string) bool { return g.ids[id] || g.checked[id] }
 
 // RebuildResult はリポジトリ advisory の作り直しの結果。
 type RebuildResult struct {
@@ -392,7 +395,8 @@ type RebuildResult struct {
 // RebuildRepoAdvisories は、取得済みのリポジトリ advisory（fetch_queue.body）から、
 // 自分の依存に関係するものを advisories に入れ直す。通信はしない。
 //   - vulnerabilities[].package のエコシステムとパッケージ名で絞る（設計 §18.2）
-//   - GHSA ID が OSV の all.zip にあれば in_global_db、なければ repo_only（設計 §8.2）
+//   - GHSA ID が OSV の all.zip にあるか、GitHub のグローバル DB で掲載済みと確かめていれば in_global_db、
+//     なければ repo_only（設計 §8.2）
 //   - OSV から取り込み済みの advisory は OSV の内容を使う
 func RebuildRepoAdvisories(ctx context.Context, st *store.Store, cacheDir string) (RebuildResult, error) {
 	var res RebuildResult
@@ -412,6 +416,9 @@ func RebuildRepoAdvisories(ctx context.Context, st *store.Store, cacheDir string
 	}
 	idx, err := LoadGlobalIndex(cacheDir, ecos)
 	if err != nil {
+		return res, err
+	}
+	if idx.checked, err = st.GlobalChecked(ctx); err != nil {
 		return res, err
 	}
 	if len(idx.Missing) > 0 && len(bodies) > 0 {

@@ -89,6 +89,7 @@ type Summary struct {
 	Resolve     ResolveResult
 	Fetch       advisory.FetchResult
 	Rebuild     advisory.RebuildResult
+	GlobalCheck advisory.GlobalCheckResult
 	Match       match.Result
 	GitHub      GitHubUsage
 	// Requests は外部へのリクエスト数の合計。
@@ -322,6 +323,14 @@ func (s *Syncer) Run(ctx context.Context, opt Options) (*Summary, error) {
 				result = "error"
 				return sum, ctx.Err()
 			}
+			// all.zip に見つからなかった GHSA が、グローバル DB の別のエコシステムに載っていないかを確かめる。
+			// 候補を新しく取得した内容から選ぶため、先に入れ直す。
+			if _, err := advisory.RebuildRepoAdvisories(ctx, s.Store, s.Paths.OSVCacheDir()); err != nil {
+				result = "error"
+				sum.Errors = append(sum.Errors, err.Error())
+				return sum, err
+			}
+			s.checkGlobal(ctx, client, sum)
 		}
 	}
 

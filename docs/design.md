@@ -207,6 +207,12 @@ ghsa-watch match                                            # 5〜6 だけ（ネ
 
 `repo_only` が後からグローバル DB に入った場合は、種類を `global` に変え、`entry_events` に `promoted` を記録する。
 
+グローバル DB にあるかは、まず手元の OSV の all.zip（RubyGems、npm）のファイル名で判定する。all.zip に見つからなかったものだけ、GitHub の `GET /advisories/{ghsa_id}` で確かめる。グローバル DB では別のエコシステム（Maven など）にだけ載っている GHSA を、`repo_only` と誤判定しないため。
+
+- レビュー済み（`type: reviewed`）なら掲載済みとし、以後は問い合わせない
+- 404 と未レビュー（`unreviewed`。OSV に入らない）は未掲載とし、24 時間に 1 回だけ確かめ直す
+- 送るのは公開済みの GHSA ID だけで、問い合わせ先は GitHub なので、§11 の方針に反しない
+
 ### 8.3 状態と既読の更新ルール
 
 | 変化 | エントリの状態 | 既読状態 |
@@ -302,6 +308,8 @@ sync_runs(id, started_at, finished_at, result, requests, errors_json)
 - `fetch_queue.body`: 最後に 200 で取得した advisory の一覧（使う項目だけ）。304 のときはこれを使い、依存が増えたときも取り直さずに選び直せる
 - `fetch_queue.last_status`、`fetch_queue.last_error`: 最後の取得結果（304 の割合を見込み回数の計算に使う）
 - `fetch_queue.url`: 名前が変わったリポジトリのリダイレクト先。301 も回数制限を消費するので、次回からはここに直接問い合わせる
+
+`internal/store/migrations/0003_global_checks.sql` で、`global_checks(vuln_id, in_global_db, type, checked_at)` を追加した。GitHub のグローバル DB に問い合わせた結果（§8.2）を持つ。
 - `sync_runs.command`、`requests_json`、`not_modified`、`pending`、`limited`: 実行したコマンド、接続先ごとのリクエスト数、304 の数、未処理件数、取得を打ち切った理由
 
 次の段階（依存経路）では、`manifest_packages` に経路を保存するテーブル（例: `dependency_edges(manifest_id, parent_package_id, child_package_id)`）を追加する。
@@ -332,7 +340,7 @@ sync_runs(id, started_at, finished_at, result, requests, errors_json)
 - `max_requests_per_sync` は GitHub API だけに使う（設定が `[github]` の下にあるため）。数えるのは回数制限を消費したリクエストで、304 と `/rate_limit` は数えない
 - 予備の回数（`reserve`）は、トークンがないときは使わない（トークンなしの上限は IP 単位で、`gh` などと共有しないため）
 - 403 は、`retry-after` があるか、`x-ratelimit-remaining` が 0 か、本文に "rate limit" があるときだけ回数制限とみなす（権限不足の 403 と区別する）
-- 依存先リポジトリの advisory は 2 並列、依存先リポジトリの特定は npm 8 並列・RubyGems 3 並列で取得する。rubygems.org は 1 秒に 10 回までなので、120 ms の間隔を空ける
+- 依存先リポジトリの advisory は 4 並列（2 並列では 2 回目の sync に 600 件で 1 分 40 秒ほどかかったため）、依存先リポジトリの特定は npm 8 並列・RubyGems 3 並列で取得する。rubygems.org は 1 秒に 10 回までなので、120 ms の間隔を空ける
 - 回数制限で止まった依存先リポジトリだけを未処理として残す。通信の失敗や 5xx はエラーとして記録し、次の巡回でやり直す
 
 ### 10.3 規模の見積もり
@@ -590,7 +598,7 @@ mise use go:golang.org/x/tools/gopls@latest
 |---|---|---|
 | Go で実装する | osv-scalibr（ロックファイル解析、バージョン比較、OSV 照合）をライブラリとして使え、自前実装が大きく減る | Rust（環境はあるが、osv-scalibr は CLI 経由でしか使えず、バージョン比較などを自前で書く必要がある） |
 | ロックファイルを直接取得する | リポジトリ設定（dependency graph）に依存しない | GitHub SBOM API（対象リポジトリで 404 だった） |
-| グローバル DB として OSV の all.zip を使う | 照合と `repo_only` 判定の両方に使え、API を消費しない | `github/advisory-database` の clone、GraphQL の `securityAdvisories` |
+| グローバル DB として OSV の all.zip を使う | 照合と `repo_only` 判定の両方に使え、API を消費しない。例外として、all.zip に見つからない GHSA だけは `GET /advisories/{ghsa_id}` で確かめる（§8.2） | `github/advisory-database` の clone、GraphQL の `securityAdvisories` |
 | 定期実行しない | 手動の `sync` で十分。API 制限の仕組みで実行し過ぎを防ぐ | launchd による定期実行と通知 |
 | 人向けはブラウザ画面だけ | デスクトップアプリへのこだわりはなく、ブラウザで十分 | Wails によるデスクトップアプリ、PWA |
 | AI 向けは CLI と Skill | 使っていないときのトークン消費がほぼゼロ | MCP サーバー（ツール名と説明文の分を毎回消費）、HTTP エンドポイント |
@@ -605,7 +613,7 @@ mise use go:golang.org/x/tools/gopls@latest
   - `agent show` に経路確認用のコマンド（`yarn why` など）を添える
   - Gemfile.lock の `DEPENDENCIES` から直接依存かどうかを判定する
 - （決定済み）pnpm と yarn berry の公開判定: `.npmrc` と `.yarnrc.yml` も読む（§11.2 の 3）。設定ファイルがあるときだけ、`github` 方式では取得の API を余計に使う。`~/.npmrc` にしかないスコープは検出できないので、`privacy.exclude_packages` で補う（2026-12-06）
-- （決定済み）`repo_only` の判定: GHSA ID が、手元にある OSV の all.zip のファイル名（`<ID>.json`）にあるかで判定する。自分の依存の advisory だけを取り込んだ DB では、別のパッケージ名で掲載されたものを判定できないため（2026-12-06）
+- （決定済み）`repo_only` の判定: GHSA ID が、手元にある OSV の all.zip のファイル名（`<ID>.json`）にあるかで判定する。自分の依存の advisory だけを取り込んだ DB では、別のパッケージ名で掲載されたものを判定できないため。all.zip は RubyGems と npm しか持たないので、見つからなかったものだけ GitHub のグローバル DB に問い合わせる（§8.2。2026-12-06）
 - （決定済み）ツールの名称とモジュールパス: `ghsa-watch`、`github.com/thinkAmi/ghsa-watch`（2026-12-06）
 - （決定済み）既定の置き場所: 設定 `~/.config/ghsa-watch/config.toml`、DB `~/.local/share/ghsa-watch/ghsa-watch.sqlite`、OSV の all.zip `~/.cache/ghsa-watch/osv/`。macOS でも XDG 風のパスを使い、フラグ・環境変数（`GHSA_WATCH_CONFIG`、`GHSA_WATCH_DB`、`GHSA_WATCH_HOME`）で上書きできる。リポジトリ内に置かないのは、private リポジトリ名を含む設定が公開リポジトリに入るのを防ぐためと、AI エージェントが別のディレクトリから実行するため。忘れたときは `ghsa-watch paths` で確認する（2026-12-06）
 
