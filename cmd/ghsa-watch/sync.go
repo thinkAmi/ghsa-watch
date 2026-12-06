@@ -65,17 +65,7 @@ func cmdSyncLike(ctx context.Context, sc syncCommand, args []string, stdout, std
 	}
 	defer st.Close()
 
-	s := &syncer.Syncer{
-		Config: cfg,
-		Store:  st,
-		Paths:  p,
-		Out:    stdout,
-		Log:    stderr,
-		NewClient: func(token string, l *ratelimit.Limiter) *httpc.Client {
-			return httpc.New(httpc.WithGitHubToken(token), httpc.WithCache(st), httpc.WithLimiter(l))
-		},
-	}
-	sum, err := s.Run(ctx, opt)
+	sum, err := newSyncer(cfg, st, p, stdout, stderr).Run(ctx, opt)
 	if sum != nil {
 		printSyncSummary(ctx, stdout, st, sum, opt, verbose)
 	}
@@ -86,6 +76,20 @@ func cmdSyncLike(ctx context.Context, sc syncCommand, args []string, stdout, std
 		return fmt.Errorf("一部の処理でエラーがありました（%d 件）", len(sum.Errors))
 	}
 	return nil
+}
+
+// newSyncer は sync を実行する Syncer を作る。CLI の sync と serve の同期ボタンで共通。
+func newSyncer(cfg *config.Config, st *store.Store, p config.Paths, out, log io.Writer) *syncer.Syncer {
+	return &syncer.Syncer{
+		Config: cfg,
+		Store:  st,
+		Paths:  p,
+		Out:    out,
+		Log:    log,
+		NewClient: func(token string, l *ratelimit.Limiter) *httpc.Client {
+			return httpc.New(httpc.WithGitHubToken(token), httpc.WithCache(st), httpc.WithLimiter(l))
+		},
+	}
 }
 
 var eventLabels = map[string]string{

@@ -2,7 +2,7 @@
 
 - ツール名 `ghsa-watch` は仮称
 - 作成日: 2026-12-06
-- 状態: 設計段階（実装前）
+- 状態: MVP（第1〜第3段階）を実装済み。次の段階は §2.2
 
 ## 1. 背景と目的
 
@@ -231,7 +231,7 @@ ghsa-watch match                                            # 5〜6 だけ（ネ
 
 ### 8.4 triage（影響の判断）
 
-人または AI が、エントリごとに判断を記録する。
+人または AI が、エントリごとに判断を記録する。記録は CLI の `triage set` / `clear` で行う（画面では記録しない。§12.5）。
 
 | triage の状態 | 意味 |
 |---|---|
@@ -414,15 +414,16 @@ ghsa-watch serve --open
 │   railroads…   9 │   oidc_op_rp…  nanoid 3.3.6   [影響なし]    │ 修正: 3.1.9         │
 │   oidc_op_rp…  3 │ ○ railroads…   rack 3.0.9     [解消 3.1.9]  │ 場所: rails_backend │
 │                  │                                            │  /Gemfile.lock      │
-│ [同期] 残り 4520 │ [未対応のみ ▾] [すべて既読]                   │ [既読] [triage ▾]   │
+│ [同期] 残り 4520 │ [未対応のみ ▾] [すべて既読]                   │ [未読に戻す]        │
 └──────────────────┴──────────────────────────────────────────┴─────────────────────┘
 ```
 
-- **左**: フォルダとリポジトリのツリーと未読数。同期ボタンと API の残り回数
+- **左**: フォルダとリポジトリのツリーと未読数。未読のうち DB 未掲載（`repo_only`）がある場合は、その件数も黄色で並べる。同期ボタンと API の残り回数
 - **中央**: エントリの一覧
+  - 「DB 未掲載のみ」の切り替えで、`repo_only` のエントリだけに絞れる（2026-12-06 追加。DB 未掲載のものを拾うことがこのツールの主な目的のため）。「未対応のみ / すべて」やフォルダ・リポジトリの選択と組み合わせられる
   - フォルダを選ぶと、配下の全リポジトリのエントリを新しい順に混ぜて表示する（リポジトリ名の列付き）
   - リポジトリを選ぶと、そのリポジトリのエントリだけを表示する
-- **右**: 詳細（advisory の本文、影響範囲、修正済みバージョン、場所、イベント履歴、triage）
+- **右**: 詳細（advisory の本文、影響範囲、修正済みバージョン、場所、イベント履歴）。triage は、記録があるときだけ読み取り専用で表示する
 
 ### 12.3 既読管理
 
@@ -445,6 +446,21 @@ ghsa-watch serve --open
 - 既定では未対応のものだけを表示し、切り替えで解消済みと triage 済みも表示する
 - 未読数は「未対応かつ未読」のものだけを数える
 
+### 12.5 実装（第3段階）
+
+- コードは `internal/web`。ポートの既定は 8765（ブックマークできるよう固定。`--port 0` なら空いているポート）
+- 画面の状態（フォルダ・リポジトリ、未対応のみかすべてか、DB 未掲載だけか、開いているエントリ）は URL のクエリ（`folder`、`repo`、`all=1`、`kind=repo_only`、`entry`）で持つ。ツリーでフォルダやリポジトリを移っても、表示の条件（`all`、`kind`）は保つ。再読み込みやブックマークで同じ表示に戻る
+- htmx は npm の `htmx.org` 2.0.11 の `htmx.min.js` をリポジトリに同梱し、`embed` で埋め込む。入手元と SHA-256 は `internal/web/static/README.md` に記録した。実行時に CDN から読み込むと、画面を開くたびに外部と通信するため
+- 詳細を開く要求（`GET /ui/entries/{id}`）で既読にし、一覧の行とツリーの未読数を out-of-band で更新する。「未読に戻す」ボタンも置いた
+- 「すべて既読」は、表示中の範囲を既読にする。「未対応のみ」の表示中なら未対応の未読だけ、「すべて」の表示中なら解消済みと triage 済みも含める。「DB 未掲載のみ」の表示中なら `repo_only` だけ
+- 画面では triage を記録しない（2026-12-06 決定。当面このアプリでは triage を行わないため）。CLI（`triage set` / `clear`）で記録したものがあるときだけ、状態・メモ・記録者（人か AI エージェントか）・日時を右ペインに読み取り専用で表示する。記録用のフォームと `POST /ui/entries/{id}/triage` は置かない。CLI、Skill、DB の `triage` テーブルは残しており、使うことにしたら画面にフォームを戻せばよい
+- 同期ボタンは、serve のプロセスの中で sync（`sync` と同じ処理）を実行する。設定ファイルは実行のたびに読み直す。CLI の sync と同じロックファイルを使い、どちらかが実行中ならもう一方は始めない。画面は sync の状態を定期的に（実行中は 2 秒、それ以外は 15 秒ごとに）確かめ、CLI での sync も含めて新しい sync が終わっていれば、ツリーと一覧を読み直す
+- ローカルのサーバーでも、ほかのサイトから読み書きされないようにする
+  - `Host` ヘッダーが `127.0.0.1:<port>` か `localhost:<port>` 以外なら拒否する（DNS リバインディング対策）
+  - 状態を変える要求（既読・未読、すべて既読、同期）は、htmx が付ける `HX-Request` ヘッダーがあり、`Origin` と `Sec-Fetch-Site` が同じオリジンのものだけ受け付ける（CSRF 対策。カスタムヘッダーは他のサイトから送れない）
+  - `Referrer-Policy: no-referrer` で、advisory などの外部リンクに画面の URL（リポジトリ名を含む）を送らない
+  - `Content-Security-Policy` で、同梱したスクリプトとスタイル以外を読み込まない。htmx の設定で `allowEval: false`、`allowScriptTags: false`、`selfRequestsOnly: true` にし、`hx-on` は使わない
+
 ## 13. AI（LLM）連携
 
 ### 13.1 方針
@@ -464,9 +480,13 @@ ghsa-watch read <entry-id>
 ```
 
 - 一覧は 1 件 1 行の要約にとどめ、詳細は `show` で個別に取得する（トークン消費を段階的にする）
+  - `agent list` は既定で 50 件まで（`--limit` で変える）。`--untriaged` で triage のないもの（未判断）だけに絞れる
+  - `agent summary` は、未対応かつ未読・未対応・未判断の件数と、最終 sync の日時を返す
 - advisory の生 JSON は `--raw` を付けたときだけ出力する
 - `--format json` と `--format md` の両方に対応する
 - `triage set` の結果は、画面からも確認できる
+- `triage set` の `--by` は `human`（既定）か `agent`。Skill からは `--by agent` で記録する。`--note` を省略すると記録済みのメモを残す。`triage clear <entry-id>` で「なし（未判断）」に戻す
+- 状態や種類は、エージェントがそのまま CLI に渡せるよう、コード（`repo_only`、`not_affected` など）で出力する。出力の整形は `internal/agentout`、データは画面と同じ `internal/store` のクエリから取る
 
 ### 13.3 Skill
 
@@ -477,7 +497,11 @@ ghsa-watch read <entry-id>
   3. `agent show` で詳細を確認する
   4. 該当するコードを調べる
   5. `triage set` で判断を記録する
-- Skill に対応していないエージェントでは、`AGENTS.md` に CLI の使い方を数行書いて代用する
+- Skill に対応していないエージェントでは、`AGENTS.md` に CLI の使い方を数行書いて代用する（例は README）
+- 判断基準として、次も Skill に書いた
+  - `not_affected` は具体的な根拠があるときだけ。調べきれなければ `investigating`
+  - `wont_fix`（対応しない）は人が決める。エージェントは提案にとどめる
+  - 人（`by human`）の triage は上書きしない。既読（`read`）と `sync` はエージェントからは実行しない
 
 ## 14. CLI コマンド一覧
 
@@ -489,7 +513,7 @@ ghsa-watch read <entry-id>
 | `ghsa-watch serve` | ブラウザ用の画面を起動する |
 | `ghsa-watch list` / `show` / `read` | 人向けの CLI での閲覧と既読操作 |
 | `ghsa-watch agent summary` / `list` / `show` | AI 向けの出力 |
-| `ghsa-watch triage set` | triage の記録 |
+| `ghsa-watch triage set` / `clear` | triage の記録と取り消し |
 
 ## 15. 技術スタック
 
@@ -611,9 +635,11 @@ mise use go:golang.org/x/tools/gopls@latest
 
 - 依存経路の解析を始めるまでの間、次の 2 点を MVP に含めるか
   - `agent show` に経路確認用のコマンド（`yarn why` など）を添える
+    - 第3段階では、Skill の手順に経路を調べるコマンド（`npm explain`、`yarn why`、`pnpm why`、Gemfile.lock の `specs:`）を書いた。`agent show` の出力には添えていない
   - Gemfile.lock の `DEPENDENCIES` から直接依存かどうかを判定する
 - （決定済み）pnpm と yarn berry の公開判定: `.npmrc` と `.yarnrc.yml` も読む（§11.2 の 3）。設定ファイルがあるときだけ、`github` 方式では取得の API を余計に使う。`~/.npmrc` にしかないスコープは検出できないので、`privacy.exclude_packages` で補う（2026-12-06）
 - （決定済み）`repo_only` の判定: GHSA ID が、手元にある OSV の all.zip のファイル名（`<ID>.json`）にあるかで判定する。自分の依存の advisory だけを取り込んだ DB では、別のパッケージ名で掲載されたものを判定できないため。all.zip は RubyGems と npm しか持たないので、見つからなかったものだけ GitHub のグローバル DB に問い合わせる（§8.2。2026-12-06）
+- （決定済み）htmx の入手方法: npm の `htmx.org` の `htmx.min.js` をリポジトリに同梱し、`embed` で埋め込む。実行時に CDN から読み込むと §11 の方針（外部への送信）に反するため。入手元と SHA-256 は `internal/web/static/README.md` に記録する（2026-12-06）
 - （決定済み）ツールの名称とモジュールパス: `ghsa-watch`、`github.com/thinkAmi/ghsa-watch`（2026-12-06）
 - （決定済み）既定の置き場所: 設定 `~/.config/ghsa-watch/config.toml`、DB `~/.local/share/ghsa-watch/ghsa-watch.sqlite`、OSV の all.zip `~/.cache/ghsa-watch/osv/`。macOS でも XDG 風のパスを使い、フラグ・環境変数（`GHSA_WATCH_CONFIG`、`GHSA_WATCH_DB`、`GHSA_WATCH_HOME`）で上書きできる。リポジトリ内に置かないのは、private リポジトリ名を含む設定が公開リポジトリに入るのを防ぐためと、AI エージェントが別のディレクトリから実行するため。忘れたときは `ghsa-watch paths` で確認する（2026-12-06）
 

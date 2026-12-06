@@ -22,6 +22,8 @@ type EntryFilter struct {
 	IncludeTriaged bool
 	// Kind は repo_only / global で絞る。
 	Kind string
+	// Untriaged なら triage がないもの（未判断）だけ。
+	Untriaged bool
 }
 
 // EntrySummary は一覧の 1 行。
@@ -96,6 +98,9 @@ func (s *Store) ListEntries(ctx context.Context, f EntryFilter) ([]EntrySummary,
 		where = append(where, `e.kind = ?`)
 		args = append(args, f.Kind)
 	}
+	if f.Untriaged {
+		where = append(where, `t.entry_id IS NULL`)
+	}
 	q := entrySummarySelect
 	if len(where) > 0 {
 		q += " WHERE " + strings.Join(where, " AND ")
@@ -148,6 +153,9 @@ type EntryDetail struct {
 	ModifiedAt      string
 	RawJSON         string
 	TriageNote      string
+	// TriageBy と TriageAt は triage を記録した主体（human / agent）と日時。
+	TriageBy string
+	TriageAt string
 	// Source は advisory の取得元（osv / repo_advisory）、URL はリポジトリ advisory のページ。
 	Source       string
 	URL          string
@@ -173,11 +181,13 @@ func (s *Store) GetEntry(ctx context.Context, id int64) (*EntryDetail, error) {
 	err = s.DB.QueryRowContext(ctx,
 		`SELECT COALESCE(a.details, ''), COALESCE(ap.vulnerable_range, ''),
 		   COALESCE(a.modified_at, ''), a.raw_json, COALESCE(t.note, ''),
-		   a.source, COALESCE(a.url, ''), COALESCE(a.repo_full_name, '')
+		   a.source, COALESCE(a.url, ''), COALESCE(a.repo_full_name, ''),
+		   COALESCE(t.updated_by, ''), COALESCE(t.updated_at, '')
 		 FROM entries e JOIN advisories a ON a.vuln_id = e.vuln_id
 		 LEFT JOIN advisory_packages ap ON ap.vuln_id = e.vuln_id AND ap.package_id = e.package_id
 		 LEFT JOIN triage t ON t.entry_id = e.id
-		 WHERE e.id = ?`, id).Scan(&d.Details, &d.VulnerableRange, &d.ModifiedAt, &d.RawJSON, &d.TriageNote, &d.Source, &d.URL, &d.RepoFullName)
+		 WHERE e.id = ?`, id).Scan(&d.Details, &d.VulnerableRange, &d.ModifiedAt, &d.RawJSON, &d.TriageNote, &d.Source, &d.URL, &d.RepoFullName,
+		&d.TriageBy, &d.TriageAt)
 	if err != nil {
 		return nil, err
 	}
@@ -352,4 +362,17 @@ func (s *Store) SourceRepoStats(ctx context.Context, excludes []string) (SourceR
 		}
 	}
 	return st, list, nil
+}
+
+// AdvisoryURL は advisory のページの URL を返す。リポジトリ advisory ならそのページ、
+// GHSA なら GitHub Advisory Database、それ以外は osv.dev。
+func (d *EntryDetail) AdvisoryURL() string {
+	switch {
+	case d.URL != "":
+		return d.URL
+	case strings.HasPrefix(d.VulnID, "GHSA-"):
+		return "https://github.com/advisories/" + d.VulnID
+	default:
+		return "https://osv.dev/vulnerability/" + d.VulnID
+	}
 }

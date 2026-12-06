@@ -2,16 +2,16 @@
 
 自分の複数のリポジトリ（Ruby/Rails と npm）のロックファイルから、推移的依存を含むすべての依存を取り出し、脆弱性情報と照合して、Feedly のようにリポジトリ単位で未読・既読を管理するツールです。個人の PC で動かします。
 
-- 状態: ベータ版（第2段階）。設計は [docs/design.md](docs/design.md) を参照してください
+- 状態: ベータ版（第3段階。MVP の範囲を実装済み）。設計は [docs/design.md](docs/design.md) を参照してください
 - 対応しているロックファイル: `Gemfile.lock`、`yarn.lock`（v1・v2 以降）、`pnpm-lock.yaml`、`package-lock.json`
 - 脆弱性データ: OSV（GitHub Advisory Database 相当）の `RubyGems/all.zip`・`npm/all.zip` と、依存先リポジトリの GitHub security advisory
 
-第2段階でできること・まだできないこと:
+第3段階でできること・まだできないこと:
 
 | | 内容 |
 |---|---|
-| できる | 設定ファイルの読み込み、ロックファイルの取得（`github` 方式・`path` 方式）と解析、OSV との照合、エントリの作成と更新、CLI での閲覧（`list` / `show`）と既読管理（`read`）、依存先リポジトリの特定、リポジトリ advisory の取得とグローバル DB 未掲載の GHSA（`repo_only`）の検出、API の回数制限の管理（`status`）、sync の一部だけの実行（`inventory` / `fetch` / `match`） |
-| まだできない | ブラウザ画面（`serve`）、AI 向けの `agent` / `triage` と Skill、依存経路の表示 |
+| できる | 設定ファイルの読み込み、ロックファイルの取得（`github` 方式・`path` 方式）と解析、OSV との照合、エントリの作成と更新、CLI での閲覧（`list` / `show`）と既読管理（`read`）、依存先リポジトリの特定、リポジトリ advisory の取得とグローバル DB 未掲載の GHSA（`repo_only`）の検出、API の回数制限の管理（`status`）、sync の一部だけの実行（`inventory` / `fetch` / `match`）、ブラウザ画面（`serve`）、AI 向けの `agent` / `triage` と Skill |
+| まだできない | 依存経路の表示、Ruby の development / test グループの判定（[設計 §2.2](docs/design.md) の次の段階） |
 
 ## ファイルの置き場所
 
@@ -161,6 +161,58 @@ ghsa-watch read --all --repo railroads_test_app
 - 深刻度が上がった
 - advisory が取り下げられた
 
+### 5. ブラウザで読む
+
+```bash
+ghsa-watch serve --open
+```
+
+`http://127.0.0.1:8765/` で画面を開きます（`127.0.0.1` だけで待ち受けます。ポートは `--port` で変えられ、`--port 0` なら空いているポートを使います）。終了は Ctrl+C です。
+
+- 左: フォルダとリポジトリのツリーと未読数（未対応かつ未読の数）、同期ボタン、GitHub API の残り回数。未読に DB 未掲載（`repo_only`）が含まれるときは、その件数を黄色で並べます
+- 中央: エントリの一覧。既定は未対応のものだけで、「すべて」で解消済みと triage 済み（影響なし・対応しない）も表示します。「DB 未掲載のみ」で、グローバル DB 未掲載のものだけに絞れます（フォルダ・リポジトリの選択と組み合わせられます）。「すべて既読」は、表示中の範囲だけを既読にします
+- 右: 詳細（影響範囲、修正済みバージョン、場所、本文、イベント）。詳細を開くと既読になります。triage は画面では記録せず、CLI で記録したものがあるときだけ表示します。`j` / `k` で前後のエントリに移動できます
+
+同期ボタンは、serve のプロセスの中で `sync` を実行します。CLI の `sync` と同じロックファイルを使うので、どちらかが実行中ならもう一方は始まらず、画面には「同期中」と出ます。CLI で実行した `sync` が終わったときも、画面の表示を更新します。
+
+画面は外部と通信しません（htmx も同梱しています）。advisory のページへのリンクを開くときも、画面の URL（リポジトリ名を含む）は送りません（`Referrer-Policy: no-referrer`）。
+
+### 6. AI エージェントから使う
+
+AI エージェント向けに、トークンを段階的に使う CLI を用意しています（MCP サーバーは使いません。[設計 §13](docs/design.md)）。
+
+```bash
+ghsa-watch agent summary                              # 未読数をフォルダ・リポジトリ・種類別に数行で
+ghsa-watch agent list --unread --kind repo_only       # 1 件 1 行（--untriaged、--repo、--folder、--all、--limit）
+ghsa-watch agent show 12                              # 詳細（--raw で advisory の生 JSON も）
+ghsa-watch triage set 12 --status not_affected --note "該当機能を使っていない" --by agent
+ghsa-watch triage clear 12
+```
+
+- どれも `--format md`（既定）と `--format json` に対応しています
+- triage の状態は `investigating`（調査中）、`affected`（影響あり）、`not_affected`（影響なし）、`wont_fix`（対応しない）です。`--by` の既定は `human` です。`--note` を省略すると、記録済みのメモを残します
+- 記録した triage は、画面の右ペインにも、誰（人か AI エージェントか）がいつ記録したかと合わせて出ます（画面からは記録しません）
+
+#### Skill
+
+[skills/ghsa-triage/SKILL.md](skills/ghsa-triage/SKILL.md) に、triage の手順と判断基準をまとめています。使うプロジェクトの `.claude/skills/` か `~/.claude/skills/` にディレクトリごとコピーしてください。
+
+```bash
+mkdir -p ~/.claude/skills && cp -R skills/ghsa-triage ~/.claude/skills/
+```
+
+#### Skill に対応していないエージェント（AGENTS.md）
+
+使うプロジェクトの `AGENTS.md` に、次のように書いておきます。
+
+```markdown
+## 依存ライブラリの脆弱性（ghsa-watch）
+
+- `ghsa-watch agent summary` で未読数を確認し、`ghsa-watch agent list --unread --repo <このリポジトリ名>` で対象を絞り、`ghsa-watch agent show <ID>` で詳細を読む
+- 影響を調べたら `ghsa-watch triage set <ID> --status <investigating|affected|not_affected|wont_fix> --note "<根拠>" --by agent` で記録する。not_affected は具体的な根拠があるときだけ
+- `ghsa-watch sync` と `ghsa-watch read` は実行しない（取得と既読は人が行う）。人（by human）の triage は上書きしない
+```
+
 ## 外部への通信
 
 外部への HTTP 通信は `internal/httpc` に集め、接続先を許可リストで制限しています。
@@ -171,7 +223,7 @@ ghsa-watch read --all --repo railroads_test_app
 | `osv-vulnerabilities.storage.googleapis.com` | エコシステム名だけ（`RubyGems`、`npm`） |
 | `rubygems.org`、`registry.npmjs.org`、`api.deps.dev` | 公開レジストリにあるパッケージの名前だけ（自分が使っているバージョンは送らない） |
 
-private リポジトリの名前、ロックファイルのパス、フォルダ名は、GitHub 以外には送りません。`path` 方式の `fetch = true` では、普段の `git fetch` と同じくリモートに接続します。
+private リポジトリの名前、ロックファイルのパス、フォルダ名は、GitHub 以外には送りません。`serve` の画面と `agent` / `triage` は、外部と通信しません。`path` 方式の `fetch = true` では、普段の `git fetch` と同じくリモートに接続します。
 
 パッケージ名を第三者に送るのは、公開レジストリ由来と判定したものだけです。
 

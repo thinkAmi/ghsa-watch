@@ -1,0 +1,29 @@
+{{define "page" -}}
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<meta name="htmx-config" content='{"allowEval":false,"allowScriptTags":false,"includeIndicatorStyles":false,"selfRequestsOnly":true,"historyCacheSize":0,"refreshOnHistoryMiss":true,"disableInheritance":true}'>
+<title>{{.Title}} - ghsa-watch</title>
+<link rel="stylesheet" href="/static/app.css">
+<script src="/static/htmx.min.js" defer></script>
+<script src="/static/app.js" defer></script>
+</head>
+<body>
+<div id="app" class="app">
+  <aside class="pane side">
+    <div class="brand">ghsa-watch</div>
+    {{template "tree" .Tree}}
+    {{template "syncbox" .Sync}}
+  </aside>
+  {{template "list" .List}}
+  <section id="detail" class="pane detail" aria-live="polite"{{if .DetailURL}} hx-get="{{.DetailURL}}" hx-trigger="load"{{end}}>
+    <p class="placeholder">エントリを選ぶと、ここに詳細を表示します。<br>開いたエントリは既読になります。<kbd>j</kbd> / <kbd>k</kbd> で前後に移動できます。</p>
+  </section>
+</div>
+<div id="flash" class="flash" role="alert" hidden></div>
+</body>
+</html>
+{{- end}}

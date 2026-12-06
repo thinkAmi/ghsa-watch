@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -598,14 +599,23 @@ func TestSync_RepoError(t *testing.T) {
 
 func TestLock(t *testing.T) {
 	p := filepath.Join(t.TempDir(), "db.sqlite.lock")
+	if Running(p) {
+		t.Fatal("ロックファイルがないのに実行中になっている")
+	}
 	unlock, err := lock(p)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := lock(p); err == nil || !strings.Contains(err.Error(), "実行中") {
+	if _, err := lock(p); !errors.Is(err, ErrLocked) || !strings.Contains(err.Error(), "実行中") {
 		t.Fatalf("2 つ目のロックが取れました: %v", err)
 	}
+	if !Running(p) {
+		t.Error("ロック中なのに実行中にならない")
+	}
 	unlock()
+	if Running(p) {
+		t.Error("ロックを外したのに実行中のまま")
+	}
 	unlock2, err := lock(p)
 	if err != nil {
 		t.Fatal(err)

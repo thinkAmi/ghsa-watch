@@ -1,0 +1,23 @@
+{{define "tree" -}}
+<nav id="tree" class="tree" aria-label="フォルダとリポジトリ" hx-get="{{.RefreshURL}}" hx-trigger="ghsa-refresh from:body" hx-swap="outerHTML"{{if .OOB}} hx-swap-oob="true"{{end}}>
+  {{template "navlink" .All}}
+  {{range .Folders}}
+  <div class="folder">
+    {{template "navlink" .Link}}
+    {{range .Repos}}{{template "navlink" .}}{{end}}
+  </div>
+  {{else}}
+  <p class="empty">監視対象がありません。設定ファイルにリポジトリを書いて、同期してください。</p>
+  {{end}}
+</nav>
+{{- end}}
+
+{{define "navlink" -}}
+<a class="{{.Class}}{{if .Active}} active{{end}}" href="{{.URL}}" hx-get="{{.URL}}" hx-target="#app" hx-select="#app" hx-swap="outerHTML" hx-push-url="true"{{if .Active}} aria-current="page"{{end}}{{if .Error}} title="前回の取得でエラー: {{.Error}}"{{end}}>
+  <span class="label">{{.Label}}{{if .Error}} <span class="warn" aria-label="取得エラー">⚠</span>{{end}}</span>
+  {{if .Unread}}<span class="counts">
+    {{- if .RepoOnly}}<span class="count-ro" title="うち DB 未掲載（グローバル DB に未掲載の GHSA）" aria-label="うち DB 未掲載 {{.RepoOnly}} 件">{{.RepoOnly}}</span>{{end -}}
+    <span class="count" aria-label="未読 {{.Unread}} 件">{{.Unread}}</span>
+  </span>{{end}}
+</a>
+{{- end}}

@@ -565,7 +565,10 @@ func short(sha string) string {
 	return sha
 }
 
-// lock は多重起動を防ぐ。すでに別の sync が動いていればエラーにする。
+// ErrLocked は、別の sync（CLI か serve）が実行中であることを表す。
+var ErrLocked = errors.New("別の sync が実行中です")
+
+// lock は多重起動を防ぐ。すでに別の sync が動いていれば ErrLocked を返す。
 func lock(p string) (func(), error) {
 	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
 		return nil, err
@@ -577,13 +580,29 @@ func lock(p string) (func(), error) {
 	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
 		f.Close()
 		if errors.Is(err, syscall.EWOULDBLOCK) {
-			return nil, fmt.Errorf("別の sync が実行中です（%s）", p)
+			return nil, fmt.Errorf("%w（%s）", ErrLocked, p)
 		}
 		return nil, err
 	}
+	f.Truncate(0)
 	fmt.Fprintf(f, "%d\n", os.Getpid())
 	return func() {
 		syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
 		f.Close()
 	}, nil
+}
+
+// Running は、ロックファイル p を使う sync が実行中かを返す（serve の画面で「実行中」と出すため）。
+// ロックを取れるか試し、取れたらすぐに外す。ロックファイルがまだなければ実行中ではない。
+func Running(p string) bool {
+	f, err := os.OpenFile(p, os.O_RDWR, 0)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		return errors.Is(err, syscall.EWOULDBLOCK)
+	}
+	syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
+	return false
 }

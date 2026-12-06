@@ -282,13 +282,7 @@ func cmdShow(ctx context.Context, args []string, stdout, stderr io.Writer) error
 	if d.Source == "repo_advisory" {
 		row("取得元", "リポジトリ advisory（"+d.RepoFullName+"）")
 	}
-	if d.URL != "" {
-		row("URL", d.URL)
-	} else if strings.HasPrefix(d.VulnID, "GHSA-") {
-		row("URL", "https://github.com/advisories/"+d.VulnID)
-	} else {
-		row("URL", "https://osv.dev/vulnerability/"+d.VulnID)
-	}
+	row("URL", d.AdvisoryURL())
 
 	fmt.Fprintln(w, "\n## 場所")
 	for _, l := range d.Locations {

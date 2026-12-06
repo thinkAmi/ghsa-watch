@@ -30,6 +30,9 @@ const usage = `使い方: ghsa-watch <コマンド> [オプション]
   list      エントリの一覧を表示する
   show      エントリの詳細を表示する
   read      エントリを既読（--unread で未読）にする
+  serve     ブラウザ用の画面を起動する（127.0.0.1 だけで待ち受ける）
+  agent     AI エージェント向けの出力（summary / list / show）
+  triage    エントリの影響の判断を記録する（set / clear）
   version   バージョンを表示する
 
 共通オプション:
@@ -69,6 +72,12 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		err = cmdShow(ctx, rest, stdout, stderr)
 	case "read":
 		err = cmdRead(ctx, rest, stdout, stderr)
+	case "serve":
+		err = cmdServe(ctx, rest, stdout, stderr)
+	case "agent":
+		err = cmdAgent(ctx, rest, stdout, stderr)
+	case "triage":
+		err = cmdTriage(ctx, rest, stdout, stderr)
 	case "version", "--version":
 		fmt.Fprintln(stdout, "ghsa-watch", version)
 	case "help", "-h", "--help":
